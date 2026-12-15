@@ -18,7 +18,13 @@
 
 #include <errno.h>
 #include <string.h>
+#include <ctype.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdarg.h>
+#include <arpa/inet.h>
 
+#include <netlink/errno.h>
 #include <netlink/route/neighbour.h>
 #include <netlink/route/link.h>
 #include <netlink/route/addr.h>
@@ -27,9 +33,47 @@
 
 #include "safec_lib_common.h"
 
+#include "libnet.h"
 #include "libnet_util.h"
 
 /************** Common helpers ******************/
+
+/*C001*/
+int cnl_ifname_valid(const char *name)
+{
+        size_t i;
+        size_t length;
+
+        if (name == NULL)
+                return 0;
+        length = strnlen(name, IFNAMSIZ);
+        if (length == 0 || length >= IFNAMSIZ ||
+            (length == 1 && name[0] == '.') ||
+            (length == 2 && strcmp(name, "..") == 0))
+                return 0;
+        for (i = 0; i < length; i++) {
+                unsigned char c = (unsigned char)name[i];
+                if (c == '/' || c == ':' || isspace(c) || iscntrl(c))
+                        return 0;
+        }
+        return 1;
+}
+
+/*C001*/
+/*H001*/
+int cnl_config_token_valid(const char *token)
+{
+        size_t i;
+
+        if (token == NULL || token[0] == '\0' || strlen(token) >= IP_ARG_SIZE)
+                return 0;
+        for (i = 0; token[i] != '\0'; i++) {
+                unsigned char c = (unsigned char)token[i];
+                if (!isalnum(c) && strchr("_.:/%+-", c) == NULL)
+                        return 0;
+        }
+        return 1;
+}
 
 int libnet_connect(struct nl_sock *socket, int proto)
 {
@@ -57,9 +101,41 @@ struct nl_sock *libnet_alloc_socket(void)
         return socket;
 }
 
+/*C001*/
 int libnet_addr_parse(const char *str, int family, struct nl_addr **addr)
 {
         int err = 0;
+        const char *slash = str == NULL ? NULL : strchr(str, '/');
+
+        if (slash != NULL) {
+                char ip[INET6_ADDRSTRLEN];
+                struct in6_addr binary;
+                size_t length = (size_t)(slash - str);
+                unsigned int prefix = 0;
+                unsigned int maximum;
+                const char *p;
+
+                if (length == 0 || length >= sizeof(ip) || slash[1] == '\0')
+                        goto INVALID_PREFIX;
+                memcpy(ip, str, length);
+                ip[length] = '\0';
+                if (inet_pton(AF_INET, ip, &binary) == 1)
+                        maximum = 32;
+                else if (inet_pton(AF_INET6, ip, &binary) == 1)
+                        maximum = 128;
+                else
+                        goto INVALID_PREFIX;
+                for (p = slash + 1; *p != '\0'; p++) {
+                        unsigned int digit;
+
+                        if (!isdigit((unsigned char)*p))
+                                goto INVALID_PREFIX;
+                        digit = (unsigned int)(*p - '0');
+                        if (prefix > (maximum - digit) / 10)
+                                goto INVALID_PREFIX;
+                        prefix = prefix * 10 + digit;
+                }
+        }
 
         err = nl_addr_parse(str, family, addr);
         if (err < 0) {
@@ -69,6 +145,10 @@ int libnet_addr_parse(const char *str, int family, struct nl_addr **addr)
         }
 
         return err;
+
+INVALID_PREFIX:
+        CNL_LOG_ERROR("Invalid IP address or prefix '%s'\n", str);
+        return -NLE_INVAL;
 }
 
 struct nl_cache *libnet_alloc_cache(struct nl_sock *socket, const char *name,

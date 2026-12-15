@@ -113,8 +113,11 @@ libnet_status file_read(const char *file_name, char *buf, size_t count)
  *
  * Add vlan interface
  */
+/*C001*/
 libnet_status vlan_create(const char *if_name, int vid)
 {
+        if (!cnl_ifname_valid(if_name) || vid < 0 || vid > 4094)
+                return CNL_STATUS_FAILURE;
         struct rtnl_link *link;
         struct nl_cache *link_cache;
         struct nl_sock *sk;
@@ -190,8 +193,11 @@ FREE_SOCKET:
  *
  * Remove vlan interface
  */
+/*C001*/
 libnet_status vlan_delete(const char *vlan_name)
 {
+        if (!cnl_ifname_valid(vlan_name))
+                return CNL_STATUS_FAILURE;
         struct rtnl_link *link;
         struct nl_sock *sk;
         libnet_status err = CNL_STATUS_FAILURE;
@@ -234,8 +240,11 @@ FREE_SOCKET:
  *
  * Add bridge interface
  */
+/*C001*/
 libnet_status bridge_create(const char* bridge_name)
 {
+        if (!cnl_ifname_valid(bridge_name))
+                return CNL_STATUS_FAILURE;
         struct rtnl_link *link;
         struct nl_sock *sk;
         libnet_status err = CNL_STATUS_FAILURE;
@@ -284,8 +293,11 @@ FREE_SOCKET:
  *
  * Remove bridge interface
  */
+/*C001*/
 libnet_status bridge_delete(const char* bridge_name)
 {
+        if (!cnl_ifname_valid(bridge_name))
+                return CNL_STATUS_FAILURE;
         struct rtnl_link *link;
         struct nl_sock *sk;
         libnet_status err = CNL_STATUS_FAILURE;
@@ -329,8 +341,11 @@ FREE_SOCKET:
  *
  * Add interface to bridge
  */
+/*C001*/
 libnet_status interface_add_to_bridge(const char* bridge_name, const char* if_name)
 {
+        if (!cnl_ifname_valid(bridge_name) || !cnl_ifname_valid(if_name))
+                return CNL_STATUS_FAILURE;
         struct nl_sock *sk;
         struct nl_cache *link_cache;
         struct rtnl_link *link;
@@ -392,8 +407,11 @@ FREE_SOCKET:
  *
  * Remove interface from bridge
  */
+/*C001*/
 libnet_status interface_remove_from_bridge (const char *if_name)
 {
+        if (!cnl_ifname_valid(if_name))
+                return CNL_STATUS_FAILURE;
         struct nl_sock *sk;
         struct nl_cache *link_cache;
         struct rtnl_link *ltap;
@@ -447,8 +465,11 @@ FREE_SOCKET:
  *
  * Enable/Disable spanning tree protocol for bridge interface
  */
+/*C001*/
 libnet_status bridge_set_stp(const char *bridge_name, char *val)
 {
+        if (!cnl_ifname_valid(bridge_name))
+                return CNL_STATUS_FAILURE;
         char file_name[64] = {0};
         char buf[2] = {0};
         int len = (val != NULL ? strlen(val) : 0);
@@ -509,8 +530,11 @@ libnet_status bridge_set_stp(const char *bridge_name, char *val)
  *
  * Set interface state as UP
  */
+/*C001*/
 libnet_status interface_up(char *if_name)
 {
+        if (!cnl_ifname_valid(if_name))
+                return CNL_STATUS_FAILURE;
         struct nl_sock *sk;
         struct rtnl_link *link;
         struct rtnl_link *change;
@@ -577,8 +601,11 @@ FREE_SOCKET:
  *
  * Set interface state as DOWN
  */
+/*C001*/
 libnet_status interface_down(char *if_name)
 {
+        if (!cnl_ifname_valid(if_name))
+                return CNL_STATUS_FAILURE;
         struct nl_sock *sk;
         struct rtnl_link *link;
         struct rtnl_link *change;
@@ -642,8 +669,11 @@ FREE_SOCKET:
  *
  * Check the interface existence
  */
+/*C001*/
 int interface_exist(const char *if_name)
 {
+        if (!cnl_ifname_valid(if_name))
+                return CNL_STATUS_FAILURE;
         char file_name[64] = {0};
         errno_t rc;
 
@@ -665,8 +695,11 @@ int interface_exist(const char *if_name)
  *
  * Set mtu fo an interface
  */
+/*C001*/
 libnet_status interface_set_mtu(const char *if_name, char *val)
 {
+        if (!cnl_ifname_valid(if_name) || !cnl_config_token_valid(val))
+                return CNL_STATUS_FAILURE;
         char file_name[64] = {0};
         errno_t rc;
 
@@ -687,8 +720,11 @@ libnet_status interface_set_mtu(const char *if_name, char *val)
  *
  * Get mac address of an interface
  */
+/*C001*/
 libnet_status interface_get_mac(const char *if_name, char *mac, size_t size)
 {
+        if (!cnl_ifname_valid(if_name))
+                return CNL_STATUS_FAILURE;
         char file_name[64] = {0};
         libnet_status err = CNL_STATUS_FAILURE;
         errno_t rc;
@@ -716,8 +752,11 @@ libnet_status interface_get_mac(const char *if_name, char *mac, size_t size)
  *
  * Set mac address of an interface
  */
+/*C001*/
 libnet_status interface_set_mac(const char *if_name, char *mac)
 {
+        if (!cnl_ifname_valid(if_name))
+                return CNL_STATUS_FAILURE;
         struct ifreq if_req = {0};
         int sock;
 
@@ -764,8 +803,11 @@ libnet_status interface_set_mac(const char *if_name, char *mac)
  *
  * Get the ip address of an interface
  */
+/*C001*/
 char* interface_get_ip(const char* if_name)
 {
+        if (!cnl_ifname_valid(if_name))
+                return NULL;
         struct ifreq if_req = {0};
         int sock;
 
@@ -791,8 +833,11 @@ char* interface_get_ip(const char* if_name)
  * @netmask: netmask
  * Set the netmask address of an interface
  */
+/*C001*/
 libnet_status interface_set_netmask(const char* if_name, const char *netmask)
 {
+        if (!cnl_ifname_valid(if_name))
+                return CNL_STATUS_FAILURE;
         struct ifreq if_req = {0};
         struct sockaddr_in sin;
         int sock;
@@ -1876,8 +1921,11 @@ FREE_SOCKET:
  *
  * Delete an interface
  */
+/*C001*/
 libnet_status interface_delete(char *name)
 {
+        if (!cnl_ifname_valid(name))
+                return CNL_STATUS_FAILURE;
         struct rtnl_link *link;
         struct nl_sock *sk;
         libnet_status err = CNL_STATUS_FAILURE;
@@ -1919,8 +1967,11 @@ FREE_SOCKET:
  *
  * Set interface flags
  */
+/*C001*/
 libnet_status interface_set_flags(char *if_name, unsigned int flags)
 {
+        if (!cnl_ifname_valid(if_name))
+                return CNL_STATUS_FAILURE;
         struct nl_sock *sk;
         struct rtnl_link *link;
         struct rtnl_link *change;
@@ -1982,8 +2033,11 @@ FREE_SOCKET:
  * This operation is not recommended if the device is running or
  * has some addresses already configured.
  */
+/*C001*/
 libnet_status interface_rename(char *if_name, char *new_name)
 {
+        if (!cnl_ifname_valid(if_name) || !cnl_ifname_valid(new_name))
+                return CNL_STATUS_FAILURE;
         struct nl_sock *sk;
         struct rtnl_link *link;
         struct rtnl_link *change;
@@ -2041,8 +2095,11 @@ FREE_SOCKET:
  *
  * Delete an entry in neighbour table
  */
+/*C001*/
 libnet_status neighbour_delete(char *dev, char *ip)
 {
+        if (!cnl_ifname_valid(dev))
+                return CNL_STATUS_FAILURE;
         struct nl_sock *sock;
         struct rtnl_neigh *neigh;
         struct nl_cache *link_cache;
@@ -2061,26 +2118,35 @@ libnet_status neighbour_delete(char *dev, char *ip)
         }
 
         link_cache = libnet_link_alloc_cache(sock);
+        if (link_cache == NULL) {
+                CNL_LOG_ERROR("Unable to allocate link cache\n");
+                goto FREE_SOCKET;
+        }
         neigh = libnet_neigh_alloc();
+        if (neigh == NULL) {
+                CNL_LOG_ERROR("Unable to allocate neighbour object\n");
+                goto FREE_LINK_CACHE;
+        }
 
         if (libnet_neigh_parse_dev(neigh, link_cache, dev) != 0) {
                 CNL_LOG_ERROR("Unable to parse dev field\n");
-                goto FREE_CACHE;
+                goto FREE_NEIGH;
         }
 
         if (libnet_neigh_parse_dst(neigh, ip) != 0) {
                 CNL_LOG_ERROR("Unable to parse dst field\n");
-                goto FREE_CACHE;
+                goto FREE_NEIGH;
         }
 
         if (rtnl_neigh_delete(sock, neigh, 0) < 0) {
                 CNL_LOG_ERROR("Unable to delete neighbour\n");
-                goto FREE_CACHE;
+                goto FREE_NEIGH;
         }
         err = CNL_STATUS_SUCCESS;
 
-FREE_CACHE:
+FREE_NEIGH:
         rtnl_neigh_put(neigh);
+FREE_LINK_CACHE:
         nl_cache_put(link_cache);
 
 FREE_SOCKET:
@@ -2110,8 +2176,11 @@ static void bridge_get_slave_name_cb(struct nl_object *match, void *arg)
  * @bridge: bridge structure to fill
  * Get bridge details
  */
+/*C001*/
 libnet_status bridge_get_info(char *bridge_name, struct bridge_info *bridge)
 {
+        if (!cnl_ifname_valid(bridge_name))
+                return CNL_STATUS_FAILURE;
         struct nl_sock *sk;
         struct nl_cache *link_cache;
         struct rtnl_link *link;
@@ -2284,8 +2353,12 @@ static void neighbour_get_cb(struct nl_object *match, void *arg)
  * @af_filter: Pass 0 for the af_filter if no IP family filtering is desired. AF_INET- IPv4, AF_INET6 - IPv6
  * Get bridge details
  */
+/*C001*/
 libnet_status neighbour_get_list(struct neighbour_info *arr, char *mac, char *if_name, int af_filter)
 {
+        if (arr == NULL ||
+            (if_name != NULL && !cnl_ifname_valid(if_name)))
+                return CNL_STATUS_FAILURE;
         struct nl_sock *sock;
         struct rtnl_neigh *neigh;
         struct nl_cache *neigh_cache;
@@ -2376,8 +2449,11 @@ void neighbour_free_neigh(struct neighbour_info *neigh_info)
  *
  * Added for getting interface statistics
  */
+/*C001*/
 libnet_status interface_get_stats(cnl_ifstats_mask ifstats_mask, const char* if_name, cnl_iface_stats *stats)
 {
+        if (!cnl_ifname_valid(if_name))
+                return CNL_STATUS_FAILURE;
         struct nl_sock *sock;
         struct nl_cache *link_cache;
         struct rtnl_link *link;
@@ -2457,8 +2533,11 @@ FREE_SOCKET:
  * Returns:
  * CNL_STATUS_SUCCESS on success, or CNL_STATUS_FAILURE on error.
  */
+/*C001*/
 libnet_status interface_status(char *if_name, int *status)
 {
+    if (!cnl_ifname_valid(if_name))
+                    return CNL_STATUS_FAILURE;
     struct nl_sock *sk;
     struct rtnl_link *link;
     struct nl_cache *cache;
@@ -2538,7 +2617,10 @@ void store_global_ipv6_address(struct nl_object *obj, void *arg) {
  * Returns:
  * CNL_STATUS_SUCCESS on success, or CNL_STATUS_FAILURE on error or if no global IPv6 address is found.
  */
+/*C001*/
 libnet_status get_ipv6_address(char *if_name, char *ipv6_addr, size_t addr_len) {
+    if (!cnl_ifname_valid(if_name))
+                    return CNL_STATUS_FAILURE;
     struct nl_sock *sk;
     struct rtnl_link *link;
     struct nl_cache *link_cache, *addr_cache;
