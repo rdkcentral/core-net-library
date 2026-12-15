@@ -17,6 +17,9 @@
 */
 #include <iostream>
 #include <string>
+#include <cstdlib>
+#include <vector>
+#include <unistd.h>
 
 #include <algorithm>
 #include <gtest/gtest.h>
@@ -509,6 +512,64 @@ TEST_F(BridgeTestSuite, BridgeGetInfo)
     bridgeGetInfoSubroutine(bridgeName, info);
 }
 
+/*H005*/
+class BridgeLinkCleanup {
+public:
+    explicit BridgeLinkCleanup(const std::string &bridge)
+        : bridge_(bridge)
+    {
+    }
+
+    ~BridgeLinkCleanup()
+    {
+        for (const auto &link : links_) {
+            interfaceRemoveFromBridgeSystemCommand(link, bridge_);
+            deleteInterfaceSystemCommand(link);
+        }
+    }
+
+    void track(const std::string &link)
+    {
+        links_.push_back(link);
+    }
+
+private:
+    std::string bridge_;
+    std::vector<std::string> links_;
+};
+
+/*H005*/
+TEST_F(BridgeTestSuite, BridgeGetInfoSlaveCapacity)
+{
+    const std::string bridgeName = testNS::testBridgeName;
+    BridgeLinkCleanup cleanup(bridgeName);
+
+    for (int i = 0; i < MAX_SLAVE_COUNT; i++) {
+        const std::string link = "brsl" + std::to_string(i);
+        ASSERT_TRUE(createInterfaceSystemCommand(link, "dummy"));
+        cleanup.track(link);
+        ASSERT_TRUE(interfaceAddToBridgeSystemCommand(link, bridgeName));
+    }
+
+    struct bridge_info info = {0};
+    ASSERT_EQ(CNL_STATUS_SUCCESS,
+              bridge_get_info(const_cast<char *>(bridgeName.c_str()), &info));
+    EXPECT_EQ(MAX_SLAVE_COUNT, info.slave_count);
+    bridge_free_info(&info);
+
+    const std::string extraLink =
+        "brsl" + std::to_string(MAX_SLAVE_COUNT);
+    ASSERT_TRUE(createInterfaceSystemCommand(extraLink, "dummy"));
+    cleanup.track(extraLink);
+    ASSERT_TRUE(interfaceAddToBridgeSystemCommand(extraLink, bridgeName));
+    ASSERT_EQ(CNL_STATUS_FAILURE,
+              bridge_get_info(const_cast<char *>(bridgeName.c_str()), &info));
+    EXPECT_EQ(0, info.slave_count);
+    for (int i = 0; i < MAX_SLAVE_COUNT; i++)
+        EXPECT_EQ(nullptr, info.slave_name[i]);
+
+}
+
 void bridgeFreeInfoSubroutine(const std::string& bridgeName, struct bridge_info& info)
 {
     ASSERT_NO_FATAL_FAILURE(bridge_free_info(&info));
@@ -819,6 +880,73 @@ TEST_F(InterfaceTestSuite, InterfaceGetMacFail)
     int sz = sizeof(mac);
 
     ASSERT_NE(0, interface_get_mac(interfaceName.c_str(), mac, sz));
+}
+
+/*H007*/
+TEST_F(InterfaceTestSuite, InterfaceGetMacBufferBoundary)
+{
+    const std::string interfaceName = testNS::testInterfaceName;
+    char exact[18] = {0};
+    char undersized[17] = "unchanged";
+    const std::string expected = interfaceGetMacSystemCommand(interfaceName);
+
+    ASSERT_EQ(CNL_STATUS_SUCCESS,
+              interface_get_mac(interfaceName.c_str(), exact, sizeof(exact)));
+    EXPECT_STREQ(expected.c_str(), exact);
+    EXPECT_EQ(CNL_STATUS_FAILURE,
+              interface_get_mac(interfaceName.c_str(), undersized,
+                                sizeof(undersized)));
+    EXPECT_EQ('\0', undersized[0]);
+    EXPECT_EQ(CNL_STATUS_FAILURE,
+              interface_get_mac(interfaceName.c_str(), nullptr, sizeof(exact)));
+}
+
+/*H007*/
+TEST(FileReadRegressionTest, PreservesByteCountedReads)
+{
+    const char contents[] = {'a', '\n', 'b', 'c'};
+    char output[4] = {0};
+    char path[] = "/tmp/libnet-file-read-XXXXXX";
+    int fd = mkstemp(path);
+
+    if (fd < 0) {
+        ADD_FAILURE() << "mkstemp failed";
+        return;
+    }
+    FILE *file = fdopen(fd, "wb");
+    if (file == nullptr) {
+        close(fd);
+        unlink(path);
+        ADD_FAILURE() << "fdopen failed";
+        return;
+    }
+    bool write_ok = fwrite(contents, 1, sizeof(contents), file) == sizeof(contents);
+    bool close_ok = fclose(file) == 0;
+
+    libnet_status result = write_ok && close_ok ?
+            file_read(path, output, sizeof(output)) : CNL_STATUS_FAILURE;
+    int unlink_result = unlink(path);
+
+    EXPECT_TRUE(write_ok);
+    EXPECT_TRUE(close_ok);
+    EXPECT_EQ(CNL_STATUS_SUCCESS, result);
+    EXPECT_EQ(0, memcmp(contents, output, sizeof(contents)));
+    EXPECT_EQ(0, unlink_result);
+
+    char empty_path[] = "/tmp/libnet-file-empty-XXXXXX";
+    int empty_fd = mkstemp(empty_path);
+    ASSERT_GE(empty_fd, 0);
+    ASSERT_EQ(0, close(empty_fd));
+    char empty_output[1] = {1};
+    EXPECT_EQ(CNL_STATUS_FAILURE,
+              file_read(empty_path, empty_output, sizeof(empty_output)));
+    EXPECT_EQ(0, empty_output[0]);
+    EXPECT_EQ(0, unlink(empty_path));
+
+    char directory_output[1] = {1};
+    EXPECT_EQ(CNL_STATUS_FAILURE,
+              file_read("/tmp", directory_output, sizeof(directory_output)));
+    EXPECT_EQ(0, directory_output[0]);
 }
 
 TEST_F(InterfaceTestSuite, InterfaceSetMac)
