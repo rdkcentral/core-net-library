@@ -21,6 +21,8 @@
 #include <ctype.h>
 #include <limits.h>
 #include <stdint.h>
+#include <stddef.h>
+#include <sys/types.h>
 #include <stdarg.h>
 #include <arpa/inet.h>
 
@@ -37,6 +39,291 @@
 #include "libnet_util.h"
 
 /************** Common helpers ******************/
+
+/*H001*/
+static int parse_unsigned_field(const char *input, unsigned long maximum,
+                                unsigned long *value)
+{
+        const char *start;
+        char *end;
+        unsigned long parsed;
+
+        if (input == NULL)
+                return -1;
+        start = input;
+        while (isspace((unsigned char)*start))
+                start++;
+        if (*start == '\0' || *start == '-')
+                return -1;
+        errno = 0;
+        parsed = strtoul(start, &end, 0);
+        while (isspace((unsigned char)*end))
+                end++;
+        if (errno == ERANGE || *end != '\0' || parsed > maximum)
+                return -1;
+        *value = parsed;
+        return 0;
+}
+
+/*H001*/
+static int input_starts_as_number(const char *input)
+{
+        while (isspace((unsigned char)*input))
+                input++;
+        return isdigit((unsigned char)*input) || *input == '+' || *input == '-';
+}
+
+/*H001*/
+static int config_string_valid(const char *value, int precision)
+{
+        char bounded[IP_ARG_SIZE] = {0};
+        size_t i = 0;
+        size_t limit = precision >= 0 && precision < (int)sizeof(bounded) ?
+                       (size_t)precision : sizeof(bounded) - 1;
+
+        if (value == NULL)
+                return 0;
+        while (i < limit && value[i] != '\0') {
+                bounded[i] = value[i];
+                i++;
+        }
+        if (precision < 0 && i == sizeof(bounded) - 1 &&
+            value[i] != '\0')
+                return 0;
+        if (precision >= 0 && (size_t)precision >= sizeof(bounded) &&
+            i == sizeof(bounded) - 1 && value[i] != '\0')
+                return 0;
+        /* Substitutions cannot introduce fields; validate assembled tokens later. */
+        for (size_t position = 0; position < i; position++) {
+                unsigned char c = (unsigned char)bounded[position];
+                if (isspace(c) || iscntrl(c))
+                        return 0;
+        }
+        return 1;
+}
+
+/*H001*/
+static int config_fields_valid(const char *format, va_list args)
+{
+        const char *p;
+        int length;
+        int precision;
+
+        for (p = format; *p != '\0'; p++) {
+                if (*p != '%')
+                        continue;
+                p++;
+                if (*p == '%')
+                        continue;
+                while (*p != '\0' && strchr("-+ #0", *p) != NULL)
+                        p++;
+                if (*p == '*') {
+                        (void)va_arg(args, int);
+                        p++;
+                } else {
+                        while (isdigit((unsigned char)*p))
+                                p++;
+                }
+                precision = -1;
+                if (*p == '.') {
+                        p++;
+                        precision = 0;
+                        if (*p == '*') {
+                                precision = va_arg(args, int);
+                                p++;
+                        } else {
+                                while (isdigit((unsigned char)*p)) {
+                                        int digit = *p - '0';
+                                        precision = precision <= IP_ARG_SIZE ?
+                                                precision * 10 + digit :
+                                                precision;
+                                        p++;
+                                }
+                        }
+                }
+                length = 0;
+                if (*p == 'l') {
+                        p++;
+                        length = 'l';
+                        if (*p == 'l') {
+                                p++;
+                                length = 'L';
+                        }
+                } else if (*p == 'h') {
+                        p++;
+                        length = 'h';
+                        if (*p == 'h') {
+                                p++;
+                                length = 'H';
+                        }
+                } else if (*p == 'L') {
+                        p++;
+                        length = 'D';
+                } else if (*p != '\0' && strchr("jzt", *p) != NULL) {
+                        length = *p++;
+                }
+
+                if (*p == 's') {
+                        if (length != 0 ||
+                            !config_string_valid(va_arg(args, const char *),
+                                                 precision))
+                                return 0;
+                } else if (*p == 'c') {
+                        char encoded[2];
+                        int character = va_arg(args, int);
+                        unsigned char encoded_character =
+                                (unsigned char)character;
+
+                        if (length != 0 || encoded_character == 0)
+                                return 0;
+                        encoded[0] = (char)encoded_character;
+                        encoded[1] = '\0';
+                        if (!config_string_valid(encoded, -1))
+                                return 0;
+                } else if (*p == 'd' || *p == 'i') {
+                        switch (length) {
+                        case 0:
+                        case 'h':
+                        case 'H':
+                                (void)va_arg(args, int);
+                                break;
+                        case 'l':
+                                (void)va_arg(args, long);
+                                break;
+                        case 'L':
+                                (void)va_arg(args, long long);
+                                break;
+                        case 'j':
+                                (void)va_arg(args, intmax_t);
+                                break;
+                        case 'z':
+                                (void)va_arg(args, ssize_t);
+                                break;
+                        case 't':
+                                (void)va_arg(args, ptrdiff_t);
+                                break;
+                        default:
+                                return 0;
+                        }
+                } else if (*p == 'u' || *p == 'o' ||
+                           *p == 'x' || *p == 'X') {
+                        switch (length) {
+                        case 0:
+                        case 'h':
+                        case 'H':
+                                (void)va_arg(args, unsigned int);
+                                break;
+                        case 'l':
+                                (void)va_arg(args, unsigned long);
+                                break;
+                        case 'L':
+                                (void)va_arg(args, unsigned long long);
+                                break;
+                        case 'j':
+                                (void)va_arg(args, uintmax_t);
+                                break;
+                        case 'z':
+                        case 't':
+                                (void)va_arg(args, size_t);
+                                break;
+                        default:
+                                return 0;
+                        }
+                } else if (*p == 'p') {
+                        if (length != 0)
+                                return 0;
+                        (void)va_arg(args, void *);
+                } else if (*p == 'f' || *p == 'F' ||
+                           *p == 'e' || *p == 'E' ||
+                           *p == 'g' || *p == 'G' ||
+                           *p == 'a' || *p == 'A') {
+                        if (length == 0 || length == 'l')
+                                (void)va_arg(args, double);
+                        else if (length == 'D')
+                                (void)va_arg(args, long double);
+                        else
+                                return 0;
+                } else {
+                        return 0;
+                }
+        }
+        return 1;
+}
+
+/*H001*/
+static int config_output_fields_valid(const char *output)
+{
+        char copy[IP_ARG_SIZE];
+        char *saveptr = NULL;
+        char *token;
+
+        if (strnlen(output, sizeof(copy)) >= sizeof(copy))
+                return 0;
+        strncpy(copy, output, sizeof(copy));
+        copy[sizeof(copy) - 1] = '\0';
+
+        token = strtok_r(copy, " \t\r\n", &saveptr);
+        while (token != NULL) {
+                if (!cnl_config_token_valid(token))
+                        return 0;
+                if (strcmp(token, "dev") == 0 ||
+                    strcmp(token, "iif") == 0 ||
+                    strcmp(token, "oif") == 0) {
+                        token = strtok_r(NULL, " \t\r\n", &saveptr);
+                        if (token == NULL || !cnl_ifname_valid(token))
+                                return 0;
+                } else if (strcmp(token, "via") == 0 ||
+                           strcmp(token, "src") == 0 ||
+                           strcmp(token, "metric") == 0 ||
+                           strcmp(token, "mtu") == 0 ||
+                           strcmp(token, "table") == 0 ||
+                           strcmp(token, "lookup") == 0 ||
+                           strcmp(token, "proto") == 0 ||
+                           strcmp(token, "protocol") == 0 ||
+                           strcmp(token, "scope") == 0 ||
+                           strcmp(token, "type") == 0 ||
+                           strcmp(token, "from") == 0 ||
+                           strcmp(token, "to") == 0 ||
+                           strcmp(token, "prio") == 0 ||
+                           strcmp(token, "priority") == 0 ||
+                           strcmp(token, "valid_lft") == 0 ||
+                           strcmp(token, "preferred_lft") == 0 ||
+                           strcmp(token, "broadcast") == 0 ||
+                           strcmp(token, "peer") == 0) {
+                        token = strtok_r(NULL, " \t\r\n", &saveptr);
+                        if (token == NULL || !cnl_config_token_valid(token))
+                                return 0;
+                }
+                token = strtok_r(NULL, " \t\r\n", &saveptr);
+        }
+        return 1;
+}
+
+/*H001*/
+int cnl_config_format(char *output, size_t output_size, const char *format, ...)
+{
+        va_list args;
+        va_list check;
+        int valid;
+        int written;
+
+        if (output == NULL || output_size == 0 || format == NULL) {
+                return -1;
+        }
+
+        va_start(args, format);
+        va_copy(check, args);
+        valid = config_fields_valid(format, check);
+        va_end(check);
+        written = valid ? vsnprintf(output, output_size, format, args) : -1;
+        va_end(args);
+        if (written < 0 || (size_t)written >= output_size ||
+            !config_output_fields_valid(output)) {
+                output[0] = '\0';
+                return -1;
+        }
+        return written;
+}
 
 /*C001*/
 int cnl_ifname_valid(const char *name)
@@ -450,6 +737,7 @@ FREE_ADDR:
  * name to its RTAX_* kernel constant via an explicit lookup table, convert
  * the value with strtoul, then apply it via rtnl_route_set_metric.
  */
+/*H001*/
 int libnet_route_parse_metric(struct rtnl_route *route, char *options)
 {
         /*
@@ -486,7 +774,6 @@ int libnet_route_parse_metric(struct rtnl_route *route, char *options)
 
                 const char *metric_name;
                 const char *metric_str;
-                char *parse_tail;
                 unsigned long metric_val;
                 char *eq;
                 size_t i;
@@ -514,8 +801,7 @@ int libnet_route_parse_metric(struct rtnl_route *route, char *options)
                         return -EINVAL;
                 }
 
-                metric_val = strtoul(metric_str, &parse_tail, 0);
-                if (parse_tail == metric_str) {
+                if (parse_unsigned_field(metric_str, UINT32_MAX, &metric_val) != 0) {
                         CNL_LOG_ERROR("Metric \"%s\" value \"%s\" is not a valid integer\n",
                                 metric_name, metric_str);
                         return -EINVAL;
@@ -537,6 +823,7 @@ int libnet_route_parse_metric(struct rtnl_route *route, char *options)
  * new-destination address), then attach the nexthop to rt_route via
  * rtnl_route_add_nexthop.
  */
+/*H001*/
 int libnet_route_parse_nexthop(struct rtnl_route *rt_route, char *subopts,
                                struct nl_cache *link_cache)
 {
@@ -556,7 +843,6 @@ int libnet_route_parse_nexthop(struct rtnl_route *rt_route, char *subopts,
         unsigned long weight_val;
         struct rtnl_nexthop *nexthop;
         char *tok_val;
-        char *scan_end;
         struct nl_addr *nh_addr;
         int link_idx;
         int status = 0;
@@ -612,9 +898,10 @@ int libnet_route_parse_nexthop(struct rtnl_route *rt_route, char *subopts,
                         break;
 
                 case NEXTHOP_WEIGHT:
-                        weight_val = strtoul(tok_val, &scan_end, 0);
-                        if (scan_end == tok_val) {
+                        if (parse_unsigned_field(tok_val, UINT8_MAX,
+                                                 &weight_val) != 0) {
                                 CNL_LOG_ERROR("Invalid weight %s, not numeric\n", tok_val);
+                                rtnl_route_nh_free(nexthop);
                                 return EINVAL;
                         }
                         rtnl_route_nh_set_weight(nexthop, weight_val);
@@ -657,13 +944,12 @@ FREE_ADDR:
  * Convert input_str to an unsigned integer with strtoul, then set it as the
  * route priority (metric) via rtnl_route_set_priority.
  */
+/*H001*/
 int libnet_route_parse_prio(struct rtnl_route *route, char *input_str)
 {
         unsigned long numeric_val;
-        char *scan_end;
 
-        numeric_val = strtoul(input_str, &scan_end, 0);
-        if (scan_end == input_str) {
+        if (parse_unsigned_field(input_str, UINT32_MAX, &numeric_val) != 0) {
                 CNL_LOG_ERROR("Priority must be a valid decimal or hex integer\n");
                 return -1;
         }
@@ -676,14 +962,17 @@ int libnet_route_parse_prio(struct rtnl_route *route, char *input_str)
  * fails, resolve it by name via rtnl_route_str2proto.  Then set the routing
  * protocol on the route via rtnl_route_set_protocol.
  */
+/*H001*/
 int libnet_route_parse_protocol(struct rtnl_route *route, char *input_str)
 {
         unsigned long numeric_val;
-        char *scan_end;
         int protocol_id;
 
-        numeric_val = strtoul(input_str, &scan_end, 0);
-        if (scan_end == input_str) {
+        if (parse_unsigned_field(input_str, UINT8_MAX, &numeric_val) != 0) {
+                if (input_starts_as_number(input_str)) {
+                        CNL_LOG_ERROR("Invalid routing protocol %s\n", input_str);
+                        return -1;
+                }
                 if ((protocol_id = rtnl_route_str2proto(input_str)) < 0) {
                         CNL_LOG_ERROR("Routing protocol \"%s\" is not known to the kernel\n",
                                 input_str);
@@ -746,15 +1035,17 @@ FREE_ADDR:
  * fails, resolve it by name via rtnl_route_str2table.  Then set the routing
  * table on the route via rtnl_route_set_table.
  */
+/*H001*/
 int libnet_route_parse_table(struct rtnl_route *rt_route, char *input_str)
 {
+        char table_name[IP_ARG_SIZE];
         unsigned long numeric_val;
-        char *scan_end;
         char *str_start;
         char *str_end;
-        int table_id;
-        int err = 0;
-        static int rt_tables_loaded = 0;  /* Cache to avoid repeated file reads */
+        size_t name_length;
+        uint32_t table_id;
+        int named_table_id;
+        static int rt_tables_loaded = 0;
 
         /* Trim leading whitespace (tokens from strtok_r can have leading \t/\n) */
         str_start = input_str;
@@ -771,48 +1062,61 @@ int libnet_route_parse_table(struct rtnl_route *rt_route, char *input_str)
                 *(str_end - 1) == '\n' || *(str_end - 1) == '\r')) {
                 str_end--;
         }
-        *str_end = '\0';
-
-        /* Check if string is empty after trimming (prevents whitespace-only being treated as 0) */
-        if (*str_start == '\0') {
-                CNL_LOG_ERROR("Empty table name after trimming whitespace\n");
+        name_length = (size_t)(str_end - str_start);
+        if (name_length == 0 || name_length >= sizeof(table_name)) {
+                CNL_LOG_ERROR("Invalid table name length\n");
                 return EINVAL;
         }
+        memcpy(table_name, str_start, name_length);
+        table_name[name_length] = '\0';
 
-        numeric_val = strtoul(str_start, &scan_end, 0);
+        if (parse_unsigned_field(table_name, UINT32_MAX, &numeric_val) != 0) {
+                const char *scan = table_name;
+                int numeric_looking = 1;
 
-        /* Treat as numeric only if entire string is consumed
-         * Now input is already trimmed, so this works correctly */
-        if (scan_end == str_start || *scan_end != '\0') {
-                /* Not a pure number, try standard table names first */
-                table_id = rtnl_route_str2table(str_start);
-                if (table_id < 0) {
-                        /* Load custom table names from /etc/iproute2/rt_tables using libnl
-                         * Cache the load attempt to avoid repeated disk I/O
-                         * States: 0 = not attempted, 1 = success, -1 = failed */
-                        if (rt_tables_loaded == 0) {
-                                if (rtnl_route_read_table_names("/etc/iproute2/rt_tables") >= 0) {
-                                        rt_tables_loaded = 1;
-                                } else {
-                                        rt_tables_loaded = -1;
-                                }
-                        }
-                        /* Retry lookup only if file was successfully loaded */
-                        if (rt_tables_loaded == 1) {
-                                table_id = rtnl_route_str2table(str_start);
-                        }
-                        if (table_id < 0) {
-                                CNL_LOG_ERROR("Unknown table name %s\n", str_start);
-                                return EINVAL;
-                        }
+                if (*scan == '+' || *scan == '-')
+                        scan++;
+                if (scan[0] == '0' &&
+                    (scan[1] == 'x' || scan[1] == 'X')) {
+                        scan += 2;
+                        while (isxdigit((unsigned char)*scan))
+                                scan++;
+                } else {
+                        while (isdigit((unsigned char)*scan))
+                                scan++;
                 }
+                numeric_looking = *scan == '\0';
+                if (numeric_looking) {
+                        CNL_LOG_ERROR("Table ID %s is out of range\n",
+                                      table_name);
+                        return EINVAL;
+                }
+
+                named_table_id = rtnl_route_str2table(table_name);
+                if (named_table_id < 0) {
+                        if (rt_tables_loaded == 0) {
+                                if (rtnl_route_read_table_names(
+                                            "/etc/iproute2/rt_tables") >= 0)
+                                        rt_tables_loaded = 1;
+                                else
+                                        rt_tables_loaded = -1;
+                        }
+                        if (rt_tables_loaded == 1)
+                                named_table_id =
+                                        rtnl_route_str2table(table_name);
+                }
+                if (named_table_id < 0) {
+                        CNL_LOG_ERROR("Unknown table name %s\n", table_name);
+                        return EINVAL;
+                }
+                table_id = (uint32_t)named_table_id;
         }
         else {
-                table_id = numeric_val;
+                table_id = (uint32_t)numeric_val;
         }
 
         rtnl_route_set_table(rt_route, table_id);
-        return err;
+        return 0;
 }
 
 /*

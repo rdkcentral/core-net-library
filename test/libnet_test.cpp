@@ -24,11 +24,14 @@
 #include "TestUtils.hpp"
 
 #include <setjmp.h>
+#include <stdlib.h>
 
 #define TAP_INTERFACE "tap0"
 
 extern "C" {
+    #include <netlink/route/route.h>
     #include "libnet.h"
+    #include "libnet_util.h"
     #include "safec_lib_common.h"
 }
 
@@ -102,6 +105,143 @@ void setNamespaceVars()
     {
         testNS::ephimeralInterfaceType = g_command_line_arg[5];
     }
+}
+
+/*H001*/
+TEST(ConfigFormatRegressionTest, PreservesSafeLengthModifiersAndWidths)
+{
+    char output[IP_ARG_SIZE] = {0};
+
+    EXPECT_GT(cnl_config_format(output, sizeof(output),
+                                "default dev %s metric %lu", "eth0", 10UL), 0);
+    EXPECT_STREQ("default dev eth0 metric 10", output);
+
+    EXPECT_GT(cnl_config_format(output, sizeof(output),
+                                "priority %05u table %zu", 10U,
+                                static_cast<size_t>(100)), 0);
+    EXPECT_STREQ("priority 00010 table 100", output);
+
+    char short_name[] = {'e', 't', 'h'};
+    EXPECT_GT(cnl_config_format(output, sizeof(output), "dev %.3s",
+                                short_name), 0);
+    EXPECT_STREQ("dev eth", output);
+
+    EXPECT_GT(cnl_config_format(output, sizeof(output),
+                                "dev %s 192.0.2.1/24", "eth;0"), 0);
+    EXPECT_STREQ("dev eth;0 192.0.2.1/24", output);
+    EXPECT_GT(cnl_config_format(output, sizeof(output),
+                                "dev %.4s", "eth0;unused"), 0);
+    EXPECT_STREQ("dev eth0", output);
+    EXPECT_GT(cnl_config_format(output, sizeof(output),
+                                "%s default dev %s", "", "lo"), 0);
+    EXPECT_STREQ(" default dev lo", output);
+    EXPECT_GT(cnl_config_format(output, sizeof(output),
+                                "%.0smetric %u", "ignored", 10U), 0);
+    EXPECT_STREQ("metric 10", output);
+    EXPECT_LT(cnl_config_format(output, sizeof(output),
+                                "default dev lo%c metric %u", '\0', 10U), 0);
+    EXPECT_STREQ("", output);
+    EXPECT_LT(cnl_config_format(output, sizeof(output),
+                                "default dev lo%c metric %u", 256, 10U), 0);
+    EXPECT_STREQ("", output);
+
+    char exact[7] = "bad";
+    char too_small[6] = "bad";
+    EXPECT_EQ(6, cnl_config_format(exact, sizeof(exact), "dev %s", "lo"));
+    EXPECT_STREQ("dev lo", exact);
+    EXPECT_LT(cnl_config_format(too_small, sizeof(too_small), "dev %s", "lo"),
+              0);
+    EXPECT_EQ('\0', too_small[0]);
+    EXPECT_GT(cnl_config_format(output, sizeof(output),
+                                "dev %s%u", ".", 0U), 0);
+    EXPECT_STREQ("dev .0", output);
+    EXPECT_GT(cnl_config_format(output, sizeof(output),
+                                "dev eth%s", ";0"), 0);
+    EXPECT_STREQ("dev eth;0", output);
+    EXPECT_GT(cnl_config_format(output, sizeof(output),
+                                "%s %s", "dev", "eth;0"), 0);
+    EXPECT_STREQ("dev eth;0", output);
+    EXPECT_GT(cnl_config_format(output, sizeof(output),
+                                "%s %s%s", "dev", "eth", ";0"), 0);
+    EXPECT_STREQ("dev eth;0", output);
+    EXPECT_GT(cnl_config_format(output, sizeof(output),
+                                "default dev lo table %s", "dev"), 0);
+    EXPECT_STREQ("default dev lo table dev", output);
+}
+
+/*H001*/
+TEST(ConfigFormatRegressionTest, RejectsUnsafeStringField)
+{
+    char output[IP_ARG_SIZE] = "unchanged";
+
+    EXPECT_LT(cnl_config_format(output, sizeof(output), "via %s",
+                                "192.0.2.1;true"), 0);
+    EXPECT_STREQ("", output);
+    EXPECT_LT(cnl_config_format(output, sizeof(output), "%s %s",
+                                "via", "192.0.2.1;true"), 0);
+    EXPECT_STREQ("", output);
+    EXPECT_LT(cnl_config_format(output, sizeof(output), "dev %s",
+                                "lo metric 10"), 0);
+    EXPECT_STREQ("", output);
+    EXPECT_LT(cnl_config_format(output, sizeof(output), "dev %s",
+                                "0123456789abcdef"), 0);
+    EXPECT_STREQ("", output);
+}
+
+/*H001*/
+TEST(RouteNumericParsingRegressionTest, EnforcesCompleteRangeValidFields)
+{
+    struct rtnl_route *route = libnet_route_alloc();
+
+    ASSERT_NE(nullptr, route);
+    ASSERT_EQ(0, rtnl_route_set_family(route, AF_INET));
+
+    EXPECT_EQ(0, libnet_route_parse_prio(route, "0"));
+    EXPECT_EQ(0, libnet_route_parse_prio(route, "0xffffffff"));
+    EXPECT_NE(0, libnet_route_parse_prio(route, "4294967296"));
+    EXPECT_NE(0, libnet_route_parse_prio(route, "-1"));
+    EXPECT_NE(0, libnet_route_parse_prio(route, "10junk"));
+
+    EXPECT_EQ(0, libnet_route_parse_protocol(route, "0"));
+    EXPECT_EQ(0, libnet_route_parse_protocol(route, "255"));
+    EXPECT_EQ(0, libnet_route_parse_protocol(route, "kernel"));
+    EXPECT_NE(0, libnet_route_parse_protocol(route, "256"));
+    EXPECT_NE(0, libnet_route_parse_protocol(route, "+256"));
+    EXPECT_NE(0, libnet_route_parse_protocol(route, " 256"));
+    EXPECT_NE(0, libnet_route_parse_protocol(route, "-1"));
+    EXPECT_NE(0, libnet_route_parse_protocol(route, "10junk"));
+
+    char table_zero[] = "0";
+    char table_max[] = "0xffffffff";
+    char table_main[] = "main";
+    char table_overflow[] = "4294967296";
+    char table_negative[] = "-1";
+    char table_missing[] = "missing";
+    EXPECT_EQ(0, libnet_route_parse_table(route, table_zero));
+    EXPECT_EQ(0, libnet_route_parse_table(route, table_max));
+    EXPECT_EQ(0, libnet_route_parse_table(route, table_main));
+    EXPECT_NE(0, libnet_route_parse_table(route, table_overflow));
+    EXPECT_NE(0, libnet_route_parse_table(route, table_negative));
+    EXPECT_NE(0, libnet_route_parse_table(route, table_missing));
+
+    char valid_weight[] = "weight=255";
+    char invalid_weight[] = "weight=256";
+    EXPECT_EQ(0, libnet_route_parse_nexthop(route, valid_weight, NULL));
+    EXPECT_NE(0, libnet_route_parse_nexthop(route, invalid_weight, NULL));
+
+    rtnl_route_put(route);
+}
+
+/*C001*/
+TEST(InterfaceNameRegressionTest, PreservesKernelValidNames)
+{
+    EXPECT_TRUE(cnl_ifname_valid("_uplink"));
+    EXPECT_TRUE(cnl_ifname_valid("br..0"));
+    EXPECT_TRUE(cnl_ifname_valid("eth;0"));
+    EXPECT_FALSE(cnl_ifname_valid("."));
+    EXPECT_FALSE(cnl_ifname_valid(".."));
+    EXPECT_FALSE(cnl_ifname_valid("bad/name"));
+    EXPECT_FALSE(cnl_ifname_valid("bad:name"));
 }
 
 // ------------------------------ //
@@ -1378,7 +1518,7 @@ TEST_F(RoutesSuite, AddRouteInvalidMetric)
     std::string dstPrefix = "192.168.8.8"; // valid dst
     std::string nextHopAddr = "0.0.0.0"; // valid gateway
     std::string deviceName = RoutesSuite::interfaceName; // valid device
-    int metric = 100; // Invalid metric
+    int metric = -1; // Invalid metric: priority must be an unsigned integer
 
     char arg[150] = {0};
 
@@ -1393,6 +1533,36 @@ TEST_F(RoutesSuite, AddRouteInvalidMetric)
     EXPECT_EQ(false, removeIpRouteSystemCommand(dstPrefix,
                                                 nextHopAddr,
                                                 deviceName));
+}
+
+TEST_F(RoutesSuite, DeleteRequiresDestination)
+{
+    std::string deviceName = RoutesSuite::interfaceName;
+    std::string dstPrefix = "192.0.2.10/32";
+    char addArg[128] = {0};
+    char broad[64] = {0};
+    char dangling[128] = {0};
+    int status = -1;
+
+    snprintf(addArg, sizeof(addArg), "%s dev %s",
+             dstPrefix.c_str(), deviceName.c_str());
+    snprintf(broad, sizeof(broad), "dev %s", deviceName.c_str());
+    snprintf(dangling, sizeof(dangling), "%s dev", dstPrefix.c_str());
+
+    ASSERT_EQ(0, route_add(addArg));
+
+    EXPECT_NE(0, route_delete(NULL));
+    EXPECT_NE(0, route_delete(broad));
+    EXPECT_NE(0, route_delete(dangling));
+
+    std::string remaining = executeSystemCommand(
+            std::string("ip route show ") + dstPrefix, &status);
+    EXPECT_NE(remaining.find("192.0.2.10"), std::string::npos);
+
+    EXPECT_EQ(0, route_delete(addArg));
+    remaining = executeSystemCommand(
+            std::string("ip route show ") + dstPrefix, &status);
+    EXPECT_EQ(remaining.find("192.0.2.10"), std::string::npos);
 }
 
 // ------------------------------------ //
@@ -1715,27 +1885,27 @@ TEST_F(NeighbourTestSuite, NeighbourGetList)
     std::vector<TestNeighbourInfo *> neighbours;
     EXPECT_EQ(true, getNeighboursSystemCommand(neighbours));
 
-    struct neighbour_info arr = {
-        .neigh_count = 0,
-    };
-    memset(arr.neigh_arr, 0, MAX_NEIGH_COUNT * sizeof(struct _neighbour_info));
-    EXPECT_EQ(0, neighbour_get_list(&arr));
+    /* neighbour_free_neigh() frees the structure itself, so it must be heap-owned. */
+    struct neighbour_info *arr = (struct neighbour_info *)calloc(1, sizeof(*arr));
+    ASSERT_NE(nullptr, arr);
+    EXPECT_EQ(0, neighbour_get_list(arr, nullptr, nullptr, AF_UNSPEC));
 
-    EXPECT_LE(neighbours.size(), arr.neigh_count);
+    EXPECT_LE(neighbours.size(), arr->neigh_count);
 
-    if (neighbours.size() > arr.neigh_count)
+    if (neighbours.size() > arr->neigh_count)
     {
-        printNeighboursTables(&arr, neighbours);
+        printNeighboursTables(arr, neighbours);
         cleanupNeighboursList(neighbours);
+        neighbour_free_neigh(arr);
         return;
     }
 
     for (auto neighbour : neighbours)
     {
         bool isPresent = false;
-        for (int j=0; j<arr.neigh_count; j++)
+        for (int j=0; j<arr->neigh_count; j++)
         {
-            auto info = arr.neigh_arr[j];
+            auto info = arr->neigh_arr[j];
             if (std::string(info.local) == neighbour->local)
             {
                 isPresent = true;
@@ -1757,10 +1927,11 @@ TEST_F(NeighbourTestSuite, NeighbourGetList)
 
     if (HasFailure())
     {
-        printNeighboursTables(&arr, neighbours);
+        printNeighboursTables(arr, neighbours);
     }
 
     cleanupNeighboursList(neighbours);
+    neighbour_free_neigh(arr);
 }
 
 TEST_F(NeighbourTestSuite, NeighbourRemove)
