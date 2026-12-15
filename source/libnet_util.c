@@ -16,14 +16,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#define _GNU_SOURCE
+
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <ctype.h>
+#include <stdarg.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <sys/types.h>
-#include <stdarg.h>
+#include <sys/stat.h>
 #include <arpa/inet.h>
 
 #include <netlink/errno.h>
@@ -39,6 +43,96 @@
 #include "libnet_util.h"
 
 /************** Common helpers ******************/
+
+static int parse_unsigned_field(const char *input, unsigned long maximum,
+                                unsigned long *value);
+
+/*H004*/
+int64_t libnet_route_table_id_file(const char *name, FILE *file)
+{
+        char *line = NULL;
+        size_t line_capacity = 0;
+        unsigned long numeric_value;
+        int64_t table_id = -1;
+
+        if (name == NULL || name[0] == '\0')
+                return -1;
+        if (parse_unsigned_field(name, UINT32_MAX, &numeric_value) == 0) {
+                return (int64_t)numeric_value;
+        }
+
+        if (file != NULL) {
+                clearerr(file);
+                rewind(file);
+                while (getline(&line, &line_capacity, file) >= 0) {
+                        char *comment = strchr(line, '#');
+                        char *start;
+                        char *end;
+                        char *alias;
+                        unsigned long id;
+                        int base = 10;
+                        size_t alias_length;
+
+                        if (comment != NULL)
+                                *comment = '\0';
+                        start = line;
+                        while (isspace((unsigned char)*start))
+                                start++;
+                        if (*start == '\0' || *start == '-' || *start == '+')
+                                continue;
+                        if (start[0] == '0' &&
+                            (start[1] == 'x' || start[1] == 'X'))
+                                base = 16;
+                        errno = 0;
+                        id = strtoul(start, &end, base);
+                        if (start == end || errno == ERANGE ||
+                            id > UINT32_MAX || !isspace((unsigned char)*end))
+                                continue;
+                        while (isspace((unsigned char)*end))
+                                end++;
+                        alias = end;
+                        while (*end != '\0' && !isspace((unsigned char)*end))
+                                end++;
+                        alias_length = (size_t)(end - alias);
+                        if (alias_length == 0 || alias_length >= IP_ARG_SIZE)
+                                continue;
+                        while (isspace((unsigned char)*end))
+                                end++;
+                        if (*end == '\0' && alias_length == strlen(name) &&
+                            strncasecmp(alias, name, alias_length) == 0) {
+                                table_id = (int64_t)id;
+                                break;
+                        }
+                }
+                free(line);
+        }
+
+        if (table_id < 0) {
+                if (strcasecmp(name, "unspec") == 0 ||
+                    strcasecmp(name, "all") == 0)
+                        table_id = 0;
+                else if (strcasecmp(name, "compat") == 0)
+                        table_id = 252;
+                else if (strcasecmp(name, "default") == 0)
+                        table_id = 253;
+                else if (strcasecmp(name, "main") == 0)
+                        table_id = 254;
+                else if (strcasecmp(name, "local") == 0)
+                        table_id = 255;
+        }
+        return table_id;
+}
+
+/*H004*/
+int64_t libnet_route_table_id(const char *name)
+{
+        FILE *file = fopen("/etc/iproute2/rt_tables", "r");
+        int64_t table_id = libnet_route_table_id_file(name, file);
+
+        if (file != NULL)
+                fclose(file);
+        return table_id;
+}
 
 /*H001*/
 static int parse_unsigned_field(const char *input, unsigned long maximum,
@@ -63,6 +157,43 @@ static int parse_unsigned_field(const char *input, unsigned long maximum,
                 return -1;
         *value = parsed;
         return 0;
+}
+
+/*C001*/
+int cnl_ifname_valid(const char *name)
+{
+        size_t i;
+        size_t length;
+
+        if (name == NULL)
+                return 0;
+        length = strnlen(name, IFNAMSIZ);
+        if (length == 0 || length >= IFNAMSIZ ||
+            (length == 1 && name[0] == '.') ||
+            (length == 2 && strcmp(name, "..") == 0))
+                return 0;
+        for (i = 0; i < length; i++) {
+                unsigned char c = (unsigned char)name[i];
+                if (c == '/' || c == ':' || isspace(c) || iscntrl(c))
+                        return 0;
+        }
+        return 1;
+}
+
+/*C001*/
+/*H001*/
+int cnl_config_token_valid(const char *token)
+{
+        size_t i;
+
+        if (token == NULL || token[0] == '\0' || strlen(token) >= IP_ARG_SIZE)
+                return 0;
+        for (i = 0; token[i] != '\0'; i++) {
+                unsigned char c = (unsigned char)token[i];
+                if (!isalnum(c) && strchr("_.:/%+-", c) == NULL)
+                        return 0;
+        }
+        return 1;
 }
 
 /*H001*/
@@ -323,43 +454,6 @@ int cnl_config_format(char *output, size_t output_size, const char *format, ...)
                 return -1;
         }
         return written;
-}
-
-/*C001*/
-int cnl_ifname_valid(const char *name)
-{
-        size_t i;
-        size_t length;
-
-        if (name == NULL)
-                return 0;
-        length = strnlen(name, IFNAMSIZ);
-        if (length == 0 || length >= IFNAMSIZ ||
-            (length == 1 && name[0] == '.') ||
-            (length == 2 && strcmp(name, "..") == 0))
-                return 0;
-        for (i = 0; i < length; i++) {
-                unsigned char c = (unsigned char)name[i];
-                if (c == '/' || c == ':' || isspace(c) || iscntrl(c))
-                        return 0;
-        }
-        return 1;
-}
-
-/*C001*/
-/*H001*/
-int cnl_config_token_valid(const char *token)
-{
-        size_t i;
-
-        if (token == NULL || token[0] == '\0' || strlen(token) >= IP_ARG_SIZE)
-                return 0;
-        for (i = 0; token[i] != '\0'; i++) {
-                unsigned char c = (unsigned char)token[i];
-                if (!isalnum(c) && strchr("_.:/%+-", c) == NULL)
-                        return 0;
-        }
-        return 1;
 }
 
 int libnet_connect(struct nl_sock *socket, int proto)
@@ -856,19 +950,22 @@ int libnet_route_parse_nexthop(struct rtnl_route *rt_route, char *subopts,
                 int ret = getsubopt(&subopts, tokens, &tok_val);
                 if (ret == -1) {
                         CNL_LOG_ERROR("Unknown nexthop token %s\n", tok_val);
-                        return EINVAL;
+                        status = EINVAL;
+                        goto NEXTHOP_ERROR;
                 }
 
                 if (tok_val == NULL) {
                         CNL_LOG_ERROR("Missing argument to option %s\n", tokens[ret]);
-                        return EINVAL;
+                        status = EINVAL;
+                        goto NEXTHOP_ERROR;
                 }
 
                 switch (ret) {
                 case NEXTHOP_DEV:
                         if (!(link_idx = rtnl_link_name2i(link_cache, tok_val))) {
                                 CNL_LOG_ERROR("Link device '%s' does not exist\n", tok_val);
-                                return ENOENT;
+                                status = ENOENT;
+                                goto NEXTHOP_ERROR;
                         }
 
                         rtnl_route_nh_set_ifindex(nexthop, link_idx);
@@ -877,12 +974,12 @@ int libnet_route_parse_nexthop(struct rtnl_route *rt_route, char *subopts,
                 case NEXTHOP_VIA:
                         if (rtnl_route_get_family(rt_route) == AF_MPLS) {
                                 if ((status = libnet_addr_parse(tok_val, 0, &nh_addr)) != 0) {
-                                        return status;
+                                        goto NEXTHOP_ERROR;
                                 }
                                 rtnl_route_nh_set_via(nexthop, nh_addr);
                         } else {
                                 if ((status = libnet_addr_parse(tok_val, rtnl_route_get_family(rt_route), &nh_addr)) != 0) {
-                                        return status;
+                                        goto NEXTHOP_ERROR;
                                 }
                                 rtnl_route_nh_set_gateway(nexthop, nh_addr);
                         }
@@ -891,7 +988,7 @@ int libnet_route_parse_nexthop(struct rtnl_route *rt_route, char *subopts,
 
                 case NEXTHOP_AS:
                         if ((status = libnet_addr_parse(tok_val, rtnl_route_get_family(rt_route), &nh_addr)) != 0) {
-                                return status;
+                                goto NEXTHOP_ERROR;
                         }
                         rtnl_route_nh_set_newdst(nexthop, nh_addr);
                         nl_addr_put(nh_addr);
@@ -901,8 +998,8 @@ int libnet_route_parse_nexthop(struct rtnl_route *rt_route, char *subopts,
                         if (parse_unsigned_field(tok_val, UINT8_MAX,
                                                  &weight_val) != 0) {
                                 CNL_LOG_ERROR("Invalid weight %s, not numeric\n", tok_val);
-                                rtnl_route_nh_free(nexthop);
-                                return EINVAL;
+                                status = EINVAL;
+                                goto NEXTHOP_ERROR;
                         }
                         rtnl_route_nh_set_weight(nexthop, weight_val);
                         break;
@@ -910,6 +1007,10 @@ int libnet_route_parse_nexthop(struct rtnl_route *rt_route, char *subopts,
         }
 
         rtnl_route_add_nexthop(rt_route, nexthop);
+        return status;
+
+NEXTHOP_ERROR:
+        rtnl_route_nh_free(nexthop);
         return status;
 }
 
@@ -1031,21 +1132,18 @@ FREE_ADDR:
 }
 
 /*
- * Try to parse input_str first as a decimal/hex integer with strtoul; if that
- * fails, resolve it by name via rtnl_route_str2table.  Then set the routing
- * table on the route via rtnl_route_set_table.
+ * Resolve input_str through the component-owned table helper, which supports
+ * numeric IDs, configured aliases, and built-in table names.
  */
 /*H001*/
+/*H004*/
 int libnet_route_parse_table(struct rtnl_route *rt_route, char *input_str)
 {
         char table_name[IP_ARG_SIZE];
-        unsigned long numeric_val;
+        size_t name_length;
         char *str_start;
         char *str_end;
-        size_t name_length;
-        uint32_t table_id;
-        int named_table_id;
-        static int rt_tables_loaded = 0;
+        int64_t table_id;
 
         /* Trim leading whitespace (tokens from strtok_r can have leading \t/\n) */
         str_start = input_str;
@@ -1070,52 +1168,13 @@ int libnet_route_parse_table(struct rtnl_route *rt_route, char *input_str)
         memcpy(table_name, str_start, name_length);
         table_name[name_length] = '\0';
 
-        if (parse_unsigned_field(table_name, UINT32_MAX, &numeric_val) != 0) {
-                const char *scan = table_name;
-                int numeric_looking = 1;
-
-                if (*scan == '+' || *scan == '-')
-                        scan++;
-                if (scan[0] == '0' &&
-                    (scan[1] == 'x' || scan[1] == 'X')) {
-                        scan += 2;
-                        while (isxdigit((unsigned char)*scan))
-                                scan++;
-                } else {
-                        while (isdigit((unsigned char)*scan))
-                                scan++;
-                }
-                numeric_looking = *scan == '\0';
-                if (numeric_looking) {
-                        CNL_LOG_ERROR("Table ID %s is out of range\n",
-                                      table_name);
-                        return EINVAL;
-                }
-
-                named_table_id = rtnl_route_str2table(table_name);
-                if (named_table_id < 0) {
-                        if (rt_tables_loaded == 0) {
-                                if (rtnl_route_read_table_names(
-                                            "/etc/iproute2/rt_tables") >= 0)
-                                        rt_tables_loaded = 1;
-                                else
-                                        rt_tables_loaded = -1;
-                        }
-                        if (rt_tables_loaded == 1)
-                                named_table_id =
-                                        rtnl_route_str2table(table_name);
-                }
-                if (named_table_id < 0) {
-                        CNL_LOG_ERROR("Unknown table name %s\n", table_name);
-                        return EINVAL;
-                }
-                table_id = (uint32_t)named_table_id;
-        }
-        else {
-                table_id = (uint32_t)numeric_val;
+        table_id = libnet_route_table_id(table_name);
+        if (table_id < 0) {
+                CNL_LOG_ERROR("Unknown table name %s\n", table_name);
+                return EINVAL;
         }
 
-        rtnl_route_set_table(rt_route, table_id);
+        rtnl_route_set_table(rt_route, (uint32_t)table_id);
         return 0;
 }
 

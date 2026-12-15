@@ -18,8 +18,11 @@
 #include <iostream>
 #include <string>
 #include <cstdlib>
+#include <atomic>
+#include <thread>
 #include <vector>
 #include <unistd.h>
+#include <arpa/inet.h>
 
 #include <algorithm>
 #include <gtest/gtest.h>
@@ -233,6 +236,59 @@ TEST(RouteNumericParsingRegressionTest, EnforcesCompleteRangeValidFields)
     EXPECT_NE(0, libnet_route_parse_nexthop(route, invalid_weight, NULL));
 
     rtnl_route_put(route);
+}
+
+/*H004*/
+TEST(RouteTableRegressionTest, ResolvesIsolatedStatelessFixture)
+{
+    FILE *fixture = tmpfile();
+
+    ASSERT_NE(nullptr, fixture);
+
+    ASSERT_EQ(0, ftruncate(fileno(fixture), 0));
+    rewind(fixture);
+    ASSERT_GE(fputs(" 100 first\n"
+                    "200\tsecond # comment\n"
+                    "010 decimal\n"
+                    "08 eight\n"
+                    "0x10 hexadecimal\n"
+                    "300attached\n"
+                    "-1 negative\n"
+                    "+1 positive\n",
+                    fixture), 0);
+    ASSERT_EQ(0, fflush(fixture));
+
+    EXPECT_EQ(100, libnet_route_table_id_file("first", fixture));
+    EXPECT_EQ(200, libnet_route_table_id_file("second", fixture));
+    EXPECT_EQ(10, libnet_route_table_id_file("decimal", fixture));
+    EXPECT_EQ(8, libnet_route_table_id_file("eight", fixture));
+    EXPECT_EQ(16, libnet_route_table_id_file("hexadecimal", fixture));
+    EXPECT_EQ(-1, libnet_route_table_id_file("attached", fixture));
+    EXPECT_EQ(-1, libnet_route_table_id_file("negative", fixture));
+    EXPECT_EQ(-1, libnet_route_table_id_file("positive", fixture));
+    EXPECT_EQ(-1, libnet_route_table_id_file("missing", fixture));
+    EXPECT_EQ(254, libnet_route_table_id_file("main", fixture));
+
+    ASSERT_EQ(0, ftruncate(fileno(fixture), 0));
+    rewind(fixture);
+    ASSERT_GE(fputs("301 first\n101 late\n", fixture), 0);
+    ASSERT_EQ(0, fflush(fixture));
+    EXPECT_EQ(301, libnet_route_table_id_file("first", fixture));
+    EXPECT_EQ(101, libnet_route_table_id_file("late", fixture));
+
+    ASSERT_EQ(0, ftruncate(fileno(fixture), 0));
+    rewind(fixture);
+    ASSERT_GE(fputs("254 main\n252 compat\n", fixture), 0);
+    ASSERT_EQ(0, fflush(fixture));
+    EXPECT_EQ(-1, libnet_route_table_id_file("first", fixture));
+    EXPECT_EQ(-1, libnet_route_table_id_file("late", fixture));
+    EXPECT_EQ(254, libnet_route_table_id_file("MAIN", fixture));
+    EXPECT_EQ(252, libnet_route_table_id_file("COMPAT", fixture));
+
+    EXPECT_EQ(254, libnet_route_table_id_file("main", NULL));
+    EXPECT_EQ(160, libnet_route_table_id_file("160", NULL));
+    EXPECT_EQ(-1, libnet_route_table_id_file("missing", NULL));
+    EXPECT_EQ(0, fclose(fixture));
 }
 
 /*C001*/
@@ -1091,6 +1147,63 @@ TEST_F(InterfaceTestSuite, InterfaceGetIpNull)
     std::string interfaceName = "invalid0";
 
     EXPECT_EQ(NULL, interface_get_ip(interfaceName.c_str()));
+}
+
+/*H008*/
+TEST_F(InterfaceTestSuite, InterfaceGetIpR)
+{
+    const std::string interfaceName = testNS::ephimeralInterfaceName;
+    char first[INET_ADDRSTRLEN] = {0};
+    char second[INET_ADDRSTRLEN] = {0};
+    char small[1] = {'x'};
+    char missing[INET_ADDRSTRLEN] = "unchanged";
+
+    ASSERT_EQ(CNL_STATUS_SUCCESS,
+              interface_get_ip_r(interfaceName.c_str(), first, sizeof(first)));
+    ASSERT_STRNE("", first);
+    const std::string retained = first;
+
+    ASSERT_EQ(CNL_STATUS_SUCCESS,
+              interface_get_ip_r("lo", second, sizeof(second)));
+    EXPECT_EQ(retained, first);
+
+    EXPECT_EQ(CNL_STATUS_FAILURE,
+              interface_get_ip_r(interfaceName.c_str(), NULL, 0));
+    EXPECT_EQ(CNL_STATUS_FAILURE,
+              interface_get_ip_r(interfaceName.c_str(), small, sizeof(small)));
+    EXPECT_EQ('\0', small[0]);
+    EXPECT_EQ(CNL_STATUS_FAILURE,
+              interface_get_ip_r("invalid0", missing, sizeof(missing)));
+    EXPECT_STREQ("", missing);
+}
+
+/*H008*/
+TEST_F(InterfaceTestSuite, InterfaceGetIpLegacyStorageIsThreadLocal)
+{
+    std::atomic<int> phase{0};
+    std::string retained;
+    std::string afterOtherThread;
+
+    std::thread first([&]() {
+        char *address = interface_get_ip(testNS::ephimeralInterfaceName.c_str());
+        retained = address == NULL ? "" : address;
+        phase.store(1, std::memory_order_release);
+        while (phase.load(std::memory_order_acquire) < 2) {
+        }
+        afterOtherThread = address == NULL ? "" : address;
+    });
+
+    while (phase.load(std::memory_order_acquire) == 0) {
+    }
+    char *loopback = interface_get_ip("lo");
+    const std::string other = loopback == NULL ? "" : loopback;
+    phase.store(2, std::memory_order_release);
+    first.join();
+
+    EXPECT_FALSE(retained.empty());
+    EXPECT_EQ("127.0.0.1", other);
+    EXPECT_EQ(retained, afterOtherThread);
+    EXPECT_NE(retained, other);
 }
 
 TEST_F(InterfaceTestSuite, InterfaceSetIp)

@@ -828,28 +828,53 @@ libnet_status interface_set_mac(const char *if_name, char *mac)
  *
  * Get the ip address of an interface
  */
-/*C001*/
-char* interface_get_ip(const char* if_name)
+/*H008*/
+libnet_status interface_get_ip_r(const char *if_name, char *buf, size_t size)
 {
+        if (buf == NULL || size == 0) {
+                CNL_LOG_ERROR("Invalid IP output buffer\n");
+                return CNL_STATUS_FAILURE;
+        }
+        buf[0] = '\0';
         if (!cnl_ifname_valid(if_name))
-                return NULL;
+                return CNL_STATUS_FAILURE;
         struct ifreq if_req = {0};
         int sock;
 
         if ((sock = socket(AF_INET, SOCK_DGRAM, 0) ) < 0) {
                 CNL_LOG_ERROR("Socket error: %s\n", strerror(errno));
-                return NULL;
+                return CNL_STATUS_FAILURE;
         }
         if_req.ifr_addr.sa_family = AF_INET;
         strncpy(if_req.ifr_name, if_name, IFNAMSIZ-1);
+        if_req.ifr_name[IFNAMSIZ - 1] = '\0';
         if ( ioctl(sock, SIOCGIFADDR, &if_req)  < 0 )
         {
                 CNL_LOG_ERROR("Failed to get %s IP Address\n", if_name);
                 close(sock);
-                return NULL;
+                return CNL_STATUS_FAILURE;
         }
         close(sock);
-        return (inet_ntoa(((struct sockaddr_in *)&if_req.ifr_addr)->sin_addr));
+        if (inet_ntop(AF_INET,
+                      &((struct sockaddr_in *)&if_req.ifr_addr)->sin_addr,
+                      buf, size) == NULL) {
+                CNL_LOG_ERROR("Failed to format IP address: %s\n",
+                              strerror(errno));
+                return CNL_STATUS_FAILURE;
+        }
+        return CNL_STATUS_SUCCESS;
+}
+
+/*C001*/
+/*H008*/
+char* interface_get_ip(const char* if_name)
+{
+        static __thread char address[INET_ADDRSTRLEN];
+
+        if (interface_get_ip_r(if_name, address, sizeof(address)) !=
+            CNL_STATUS_SUCCESS)
+                return NULL;
+        return address;
 }
 
 /**
@@ -1597,6 +1622,7 @@ FREE_SOCKET:
  *
  * Add policy routing table entry
  */
+/*H004*/
 libnet_status rule_add(char *args)
 {
         CNL_LOG_INFO("Entering with args: '%s'\n", args);
@@ -1710,18 +1736,12 @@ libnet_status rule_add(char *args)
                           0 == strcmp(token, "table")) {
                         token = strtok_r(NULL, " ", &saveptr);
                         if (token != NULL) {
-                                if (rtnl_route_read_table_names(
-                                            "/etc/iproute2/rt_tables") < 0) {
-                                        CNL_LOG_ERROR("Failed to read %s\n",
-                                                      "/etc/iproute2/rt_tables");
-                                        goto FREE_RULE;
-                                }
-                                int tableId = rtnl_route_str2table(token);
+                                int64_t tableId = libnet_route_table_id(token);
                                 if (tableId < 0) {
                                         CNL_LOG_ERROR("No such table %s\n", token);
                                         goto FREE_RULE;
                                 }
-                                rtnl_rule_set_table(rule, tableId);
+                                rtnl_rule_set_table(rule, (uint32_t)tableId);
                                 rtnl_rule_set_action(rule, FR_ACT_TO_TBL);
                         } else {
                                 CNL_LOG_ERROR("'table/lookup' option not provided\n");
@@ -1782,6 +1802,7 @@ static void rule_delete_cb(struct nl_object *obj, void *arg)
  *
  * Remove policy routing table entry
  */
+/*H004*/
 libnet_status rule_delete(char *args)
 {
         CNL_LOG_INFO("Entering with args: '%s'\n", args);
@@ -1875,12 +1896,12 @@ libnet_status rule_delete(char *args)
                           0 == strcmp(token, "table")) {
                         token = strtok_r(NULL, " ", &saveptr);
                         if (token != NULL) {
-                                int tableId = rtnl_route_str2table(token);
+                                int64_t tableId = libnet_route_table_id(token);
                                 if (tableId < 0) {
                                         CNL_LOG_ERROR("No such table %s\n", token);
                                         goto FREE_RULE;
                                 }
-                                rtnl_rule_set_table(rule, tableId);
+                                rtnl_rule_set_table(rule, (uint32_t)tableId);
                                 rtnl_rule_set_action(rule, FR_ACT_TO_TBL);
                         }
                 } else if(0 == strcmp(token, "-4") || 0 == strcmp(token, "4") ||

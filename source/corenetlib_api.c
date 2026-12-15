@@ -1401,6 +1401,7 @@ int handle_interface_status(int argc, char *argv[]) {
 }
 
 /*C001*/
+/*H008*/
 int handle_interface_get_ip(int argc, char *argv[]) {
     if (argc != 3 || argv[2] == NULL || strlen(argv[2]) == 0) {
         log_to_file("Usage: interface_get_ip <if_name>");
@@ -1413,9 +1414,9 @@ int handle_interface_get_ip(int argc, char *argv[]) {
         printf("Invalid interface name.\n");
         return -1;
     }
-    char *ip = interface_get_ip(if_name);
+    char ip[INET_ADDRSTRLEN] = {0};
     char log_msg[256];
-    if (ip != NULL) {
+    if (interface_get_ip_r(if_name, ip, sizeof(ip)) == CNL_STATUS_SUCCESS) {
         printf("IP address of interface %s: %s\n", if_name, ip);
 
         char output[2048] = {0};
