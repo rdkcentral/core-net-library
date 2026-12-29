@@ -2203,8 +2203,8 @@ static void neighbour_get_cb(struct nl_object *match, void *arg)
         struct nl_sock *sock = cb_data->sock;
         char buf[40] = {0};
 
-        // Extract the local address.
-        const struct nl_addr *local_addr = rtnl_addr_get_local((struct rtnl_addr *) match);
+        // The object is a struct rtnl_neigh; read its destination address through the neighbour accessor.
+        const struct nl_addr *local_addr = rtnl_neigh_get_dst((struct rtnl_neigh *) match);
         // If a filter is set, skip entries that do not match the address family.
         if (cb_data->af_filter != 0 && local_addr) {
                 if (nl_addr_get_family(local_addr) != cb_data->af_filter)
