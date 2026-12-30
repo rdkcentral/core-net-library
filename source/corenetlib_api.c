@@ -1,8 +1,11 @@
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <arpa/inet.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <net/if.h>
 #include "libnet.h"
@@ -178,6 +181,26 @@ int validate_ip_address(const char *ip) {
     }
 
     return 0; // Invalid IP address
+}
+
+/*C001*/
+static int cli_arg_is_safe(const char *arg, int allow_space)
+{
+    const unsigned char *p = (const unsigned char *)arg;
+
+    if (p == NULL)
+        return 0;
+
+    while (*p != '\0') {
+        if (*p == ' ') {
+            if (!allow_space)
+                return 0;
+        } else if (!isalnum(*p) && strchr("._:/-+@,=%!", *p) == NULL) {
+            return 0;
+        }
+        p++;
+    }
+    return 1;
 }
 
 
@@ -1943,12 +1966,28 @@ void parse_testcase(xmlNode *testcase_node, TestCase *test) {
     }
 }
 
-void parse_xml(const char *filename) {
+int parse_xml(const char *filename) {
     printf("[DEBUG] Parsing XML file: %s\n", filename);
-    xmlDoc *doc = xmlReadFile(filename, NULL, 0);
+    if (strcmp(filename, "/tmp/corenetlib_tests.xml") != 0)
+        return -1;
+
+    /*C002*/
+    int fd = open(filename, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) != 0 ||
+        !S_ISREG(st.st_mode) || st.st_uid != 0 ||
+        (st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        if (fd >= 0)
+            close(fd);
+        fprintf(stderr, "[DEBUG] Refusing untrusted XML file\n");
+        return -1;
+    }
+
+    xmlDoc *doc = xmlReadFd(fd, NULL, NULL, XML_PARSE_NONET);
+    close(fd);
     if (!doc) {
         fprintf(stderr, "[DEBUG] Failed to parse XML file\n");
-        return;
+        return -1;
     }
 
     xmlNode *root = xmlDocGetRootElement(doc);
@@ -1956,7 +1995,7 @@ void parse_xml(const char *filename) {
         fprintf(stderr, "[DEBUG] No root element in XML file\n");
         xmlFreeDoc(doc);
         xmlCleanupParser();
-        return;
+        return -1;
     }
     printf("[DEBUG] Root element: %s\n", root->name);
 
@@ -1989,6 +2028,7 @@ void parse_xml(const char *filename) {
     }
     xmlFreeDoc(doc);
     xmlCleanupParser();
+    return 0;
 }
 
 
@@ -2017,6 +2057,13 @@ void print_testcases(TestGroup *groups, int num_groups) {
 void run_testcases(TestCase *tests, int num_tests) {
     for (int i = 0; i < num_tests; i++) {
         printf("\nExecuting: %s\n", tests[i].description);
+        /*H002*/
+        /*H005*/
+        if (tests[i].handler == NULL) {
+            printf("Missing or unknown handler.\n");
+            log_result(tests[i].description, -1, 0);
+            continue;
+        }
         int result = tests[i].handler(tests[i].argc, tests[i].argv);
         log_result(tests[i].description, result, tests[i].is_negative);
     }
@@ -2061,15 +2108,17 @@ int run_all_tests(int argc, char *argv[]) {
         printf("%s: %s\n", rc == 0 && strstr(output, validations[i].match) ? "PASS" : "FAIL", validations[i].desc);
     }
 
-    parse_xml("/tmp/corenetlib_tests.xml");
+    int test_result = parse_xml("/tmp/corenetlib_tests.xml");
     
-    for (int g = 0; g < num_groups; g++) {
-        if (test_groups[g].count == 0) {
-            printf("No test cases loaded for %s.\n", test_groups[g].testcase_name);
-            continue;
-        }
-        run_testcases(test_groups[g].array, test_groups[g].count);
+    if (test_result == 0) {
+        for (int g = 0; g < num_groups; g++) {
+            if (test_groups[g].count == 0) {
+                printf("No test cases loaded for %s.\n", test_groups[g].testcase_name);
+                continue;
+            }
+            run_testcases(test_groups[g].array, test_groups[g].count);
 
+        }
     }
 
     // Step 2: Remove the temporary bridge interface after tests
@@ -2081,7 +2130,7 @@ int run_all_tests(int argc, char *argv[]) {
     printf("\n========== Test Suite Completed ==========\n");
 
     print_summary();
-    return 0;
+    return (test_result != 0 || total_passed != total_tests || result != 0) ? -1 : 0;
 }
 
 api_entry_t api_table[] = {
@@ -2164,6 +2213,20 @@ int main(int argc, char *argv[]) {
     if ((argc >= 3 && strcmp(argv[2], "help") == 0)){
         printf("Helper : %s\n", api_entry->usage);
         return 0;
+    }
+
+    for (int i = 2; i < argc; i++) {
+        int allow_space = i == 2 &&
+            (api_entry->handler == handle_addr_add ||
+             api_entry->handler == handle_addr_delete ||
+             api_entry->handler == handle_route_add ||
+             api_entry->handler == handle_route_delete ||
+             api_entry->handler == handle_rule_add ||
+             api_entry->handler == handle_rule_delete);
+        if (!cli_arg_is_safe(argv[i], allow_space)) {
+            printf("Invalid characters in argument %d.\n", i);
+            return -1;
+        }
     }
 
     // Single execution path
