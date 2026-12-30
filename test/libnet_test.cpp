@@ -17,6 +17,9 @@
 */
 #include <iostream>
 #include <string>
+#include <cstdio>
+#include <cstdlib>
+#include <unistd.h>
 
 #include <algorithm>
 #include <gtest/gtest.h>
@@ -662,9 +665,19 @@ TEST_F(InterfaceTestSuite, InterfaceGetMac)
 {
     std::string interfaceName = testNS::testInterfaceName;
     char mac[65] = {0};
+    char mac18[18] = {0};
+    char mac17[17];
     int sz = sizeof(mac);
 
     EXPECT_EQ(0, interface_get_mac(interfaceName.c_str(), mac, sz));
+    EXPECT_EQ(0, interface_get_mac(interfaceName.c_str(), mac18, sizeof(mac18)));
+    EXPECT_EQ(17, strlen(mac18));
+    EXPECT_EQ('\0', mac18[17]);
+    memset(mac17, 'x', sizeof(mac17));
+    EXPECT_NE(0, interface_get_mac(interfaceName.c_str(), NULL, sizeof(mac18)));
+    EXPECT_NE(0, interface_get_mac(interfaceName.c_str(), mac17, sizeof(mac17)));
+    for (char value : mac17)
+        EXPECT_EQ('x', value);
 
     auto macResult = interfaceGetMacSystemCommand(interfaceName);
     ASSERT_STREQ(macResult.c_str(), mac);
@@ -679,6 +692,48 @@ TEST_F(InterfaceTestSuite, InterfaceGetMacFail)
     int sz = sizeof(mac);
 
     ASSERT_NE(0, interface_get_mac(interfaceName.c_str(), mac, sz));
+}
+
+TEST(FileReadTest, PreservesTrailingNewlines)
+{
+    const char contents[] = "02:00:00:00:00:01\n\n";
+    char path[] = "/tmp/corenetlib-double-newline-XXXXXX";
+    char output[sizeof(contents)] = {0};
+    int fd = mkstemp(path);
+    struct RemoveFile {
+        const char *name;
+        ~RemoveFile() { unlink(name); }
+    };
+
+    ASSERT_GE(fd, 0);
+    RemoveFile cleanup = { path };
+    ssize_t bytes_written = write(fd, contents, sizeof(contents) - 1);
+    int close_result = close(fd);
+    ASSERT_EQ(sizeof(contents) - 1, static_cast<size_t>(bytes_written));
+    ASSERT_EQ(0, close_result);
+    EXPECT_EQ(CNL_STATUS_SUCCESS, file_read(path, output, sizeof(output)));
+    EXPECT_EQ(0, memcmp(output, contents, sizeof(contents) - 1));
+    char prefix[4] = {0};
+    EXPECT_EQ(CNL_STATUS_SUCCESS, file_read(path, prefix, sizeof(prefix)));
+    EXPECT_EQ(0, memcmp(prefix, contents, sizeof(prefix)));
+}
+
+TEST(FileReadTest, RejectsEmptyAndReadErrors)
+{
+    char empty_path[] = "/tmp/corenetlib-empty-XXXXXX";
+    char output[8] = {0};
+    int fd = mkstemp(empty_path);
+    struct RemoveFile {
+        const char *name;
+        ~RemoveFile() { unlink(name); }
+    };
+
+    ASSERT_GE(fd, 0);
+    RemoveFile cleanup = { empty_path };
+    ASSERT_EQ(0, close(fd));
+    EXPECT_EQ(CNL_STATUS_FAILURE,
+              file_read(empty_path, output, sizeof(output)));
+    EXPECT_EQ(CNL_STATUS_FAILURE, file_read("/tmp", output, sizeof(output)));
 }
 
 TEST_F(InterfaceTestSuite, InterfaceSetMac)

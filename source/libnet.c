@@ -173,6 +173,11 @@ libnet_status file_read(const char *file_name, char *buf, size_t count)
         FILE *fp;
         libnet_status err = CNL_STATUS_FAILURE;
         errno_t rc;
+        size_t read_count;
+
+        /*H007*/
+        if (file_name == NULL || buf == NULL || count == 0)
+                return err;
 
         rc = memset_s(buf, count, 0, count);
         ERR_CHK(rc);
@@ -180,8 +185,13 @@ libnet_status file_read(const char *file_name, char *buf, size_t count)
         fp = fopen(file_name, "r");
         if(NULL == fp)
                 return err;
-        if(0 <= fread(buf, sizeof(char), count, fp))
-                err = CNL_STATUS_SUCCESS;
+
+        read_count = fread(buf, sizeof(char), count, fp);
+        if (ferror(fp) || read_count == 0) {
+                fclose(fp);
+                return err;
+        }
+        err = CNL_STATUS_SUCCESS;
         fclose(fp);
 
         return err;
@@ -780,10 +790,13 @@ libnet_status interface_set_mtu(const char *if_name, char *val)
 libnet_status interface_get_mac(const char *if_name, char *mac, size_t size)
 {
         char file_name[64] = {0};
+        char raw_mac[19] = {0};
         libnet_status err = CNL_STATUS_FAILURE;
         errno_t rc;
 
         if (!cnl_ifname_valid(if_name))
+                return CNL_STATUS_FAILURE;
+        if (mac == NULL || size < 18)
                 return CNL_STATUS_FAILURE;
 
         rc = sprintf_s(file_name, sizeof(file_name), "/sys/class/net/%s/address", if_name);
@@ -792,14 +805,19 @@ libnet_status interface_get_mac(const char *if_name, char *mac, size_t size)
                 return CNL_STATUS_FAILURE;
         }
 
-        err = file_read(file_name, mac, size);
-        if (err != CNL_STATUS_FAILURE) {
-                while (*mac != '\0')
-                        mac++;
-                if (*(--mac) == '\n')
-                        *mac = '\0';
-        }
-        return err;
+        err = file_read(file_name, raw_mac, sizeof(raw_mac));
+        if (err != CNL_STATUS_SUCCESS)
+                return CNL_STATUS_FAILURE;
+        char *terminator = memchr(raw_mac, '\0', sizeof(raw_mac));
+        if (terminator == NULL)
+                return CNL_STATUS_FAILURE;
+        if (terminator == raw_mac + 18 && raw_mac[17] == '\n')
+                raw_mac[17] = '\0';
+        if (strlen(raw_mac) != 17)
+                return CNL_STATUS_FAILURE;
+
+        memcpy(mac, raw_mac, 18);
+        return CNL_STATUS_SUCCESS;
 }
 
 /**
