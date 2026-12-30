@@ -39,6 +39,7 @@ struct neighbour_cb_data {
         struct neighbour_info *neigh_info;
         struct nl_sock *sock;
         int af_filter;                     // Address family filter: 0 for no filter, or AF_INET/AF_INET6.
+        int failed;
     };
 
 FILE *libnet_flog = NULL;
@@ -2205,12 +2206,21 @@ static void bridge_get_slave_name_cb(struct nl_object *match, void *arg)
         struct bridge_info *bridge = arg;
         char name[IFNAMSIZ] = {0};
 
+        if (bridge->slave_count < 0)
+                return;
+
         ifindex = rtnl_link_get_ifindex((struct rtnl_link *)match);
         if (0 >= ifindex)
                 return;
         if (!rtnl_link_i2name(bridge->link_cache, ifindex, name, sizeof(name)))
                 CNL_LOG_ERROR("Interface index %d does not exist\n",
                               ifindex);
+        /*H005*/
+        if (bridge->slave_count >= MAX_SLAVE_COUNT) {
+                CNL_LOG_ERROR("Too many bridge slaves while reading %s\n", name);
+                bridge->slave_count = -1;
+                return;
+        }
         bridge->slave_name[bridge->slave_count++] = strdup(name);
 }
 
@@ -2263,6 +2273,11 @@ libnet_status bridge_get_info(char *bridge_name, struct bridge_info *bridge)
                                 (void *)bridge);
 
         rtnl_link_put(link);
+        if (bridge->slave_count < 0) {
+                bridge->slave_count = MAX_SLAVE_COUNT;
+                bridge_free_info(bridge);
+                goto FREE_CACHE;
+        }
         err = CNL_STATUS_SUCCESS;
 FREE_CACHE:
         nl_cache_free(link_cache);
@@ -2345,9 +2360,17 @@ static void neighbour_get_cb(struct nl_object *match, void *arg)
         // Fetch the interface index and retrieve the interface name
         int ifindex = rtnl_neigh_get_ifindex((struct rtnl_neigh *) match);
         // Allocate a link cache using the socket
-        struct nl_cache *link_cache;
-        if (rtnl_link_alloc_cache(sock, AF_UNSPEC, &link_cache) < 0) {
+        struct nl_cache *link_cache = NULL;
+        if (rtnl_link_alloc_cache(sock, AF_UNSPEC, &link_cache) < 0 ||
+            link_cache == NULL) {
+                /*H006*/
                 CNL_LOG_ERROR("Unable to allocate rtnl link cache\n");
+                cb_data->failed = 1;
+                free(neigh_info->neigh_arr[neigh_info->neigh_count].local);
+                neigh_info->neigh_arr[neigh_info->neigh_count].local = NULL;
+                free(neigh_info->neigh_arr[neigh_info->neigh_count].mac);
+                neigh_info->neigh_arr[neigh_info->neigh_count].mac = NULL;
+                return;
         }
         struct rtnl_link *link = rtnl_link_get(link_cache, ifindex);
         if (link) {
@@ -2440,7 +2463,12 @@ libnet_status neighbour_get_list(struct neighbour_info *arr, char *mac, char *if
                     CNL_LOG_ERROR("Invalid interface name: %s\n", if_name);
                 }
         }
-        struct neighbour_cb_data cb_data = { .neigh_info = arr, .sock = sock, .af_filter = af_filter };
+        struct neighbour_cb_data cb_data = {
+                .neigh_info = arr,
+                .sock = sock,
+                .af_filter = af_filter,
+                .failed = 0
+        };
 
         nl_cache_foreach_filter(neigh_cache, OBJ_CAST(neigh),
                                 neighbour_get_cb, (void *)&cb_data);
@@ -2448,7 +2476,8 @@ libnet_status neighbour_get_list(struct neighbour_info *arr, char *mac, char *if
                 nl_addr_put(nl_mac_addr);
         rtnl_neigh_put(neigh);
         nl_cache_put(neigh_cache);
-        err = CNL_STATUS_SUCCESS;
+        if (!cb_data.failed)
+                err = CNL_STATUS_SUCCESS;
 FREE_SOCKET:
         nl_socket_free(sock);
 
