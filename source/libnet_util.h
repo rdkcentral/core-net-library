@@ -19,9 +19,19 @@
 #ifndef _LIBNET_UTILS_H
 #define _LIBNET_UTILS_H
 
+#include <stdio.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+struct nl_addr;
+struct nl_cache;
+struct nl_sock;
+struct rtnl_link;
+struct rtnl_neigh;
+struct rtnl_route;
+struct rtnl_rule;
 
 /* stderr by default */
 extern FILE *libnet_flog;
@@ -109,6 +119,9 @@ int libnet_route_parse_src(struct rtnl_route *route, char *args);
 
 int libnet_route_parse_table(struct rtnl_route *route, char *input_str);
 
+int libnet_route_table_id(const char *input_str)
+        __attribute__((visibility("hidden")));
+
 int libnet_route_parse_type(struct rtnl_route *route, char *input_str);
 
 /************** Rule helpers ******************/
@@ -130,4 +143,8 @@ int libnet_neigh_parse_dev(struct rtnl_neigh *neigh,
 		libnet_alloc_cache_flags((sk), "neighbour", \
 					 NL_CACHE_AF_ITER, \
 					 rtnl_neigh_alloc_cache_flags)
+#ifdef __cplusplus
+}
+#endif
+
 #endif

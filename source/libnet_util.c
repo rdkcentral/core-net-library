@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include <netlink/route/neighbour.h>
 #include <netlink/route/link.h>
@@ -638,6 +639,85 @@ int libnet_route_parse_prio(struct rtnl_route *route, char *input_str)
 }
 
 /*
+ * Resolve a route table without concurrently mutating libnl's process-global
+ * name list.
+ */
+/*H004*/
+int libnet_route_table_id(const char *input_str)
+{
+        unsigned long numeric;
+        char line[256];
+        FILE *table_file;
+        int table_id = -1;
+        char *scan_end;
+        char *name;
+        char *name_end;
+
+        if (input_str == NULL)
+                return -1;
+        if (libnet_parse_unsigned(input_str, UINT32_MAX, &numeric) == 0)
+                return (int)numeric;
+        if (libnet_numeric_token(input_str))
+                return -1;
+
+        if (strcasecmp(input_str, "unspec") == 0)
+                return RT_TABLE_UNSPEC;
+        if (strcasecmp(input_str, "compat") == 0)
+                return RT_TABLE_COMPAT;
+        if (strcasecmp(input_str, "default") == 0)
+                return RT_TABLE_DEFAULT;
+        if (strcasecmp(input_str, "main") == 0)
+                return RT_TABLE_MAIN;
+        if (strcasecmp(input_str, "local") == 0)
+                return RT_TABLE_LOCAL;
+
+        table_file = fopen("/etc/iproute2/rt_tables", "r");
+        if (table_file == NULL)
+                return -1;
+
+        while (fgets(line, sizeof(line), table_file) != NULL) {
+                char *comment = strchr(line, '#');
+                if (strchr(line, '\n') == NULL) {
+                        int next = fgetc(table_file);
+                        if (next != EOF) {
+                                while (next != '\n' &&
+                                       (next = fgetc(table_file)) != EOF)
+                                        ;
+                                continue;
+                        }
+                }
+                if (comment != NULL)
+                        *comment = '\0';
+
+                errno = 0;
+                name = line;
+                while (isspace((unsigned char)*name))
+                        name++;
+                numeric = strtoul(name, &scan_end,
+                                  name[0] == '0' &&
+                                  (name[1] == 'x' || name[1] == 'X') ?
+                                  16 : 10);
+                if (scan_end == name || errno == ERANGE ||
+                    numeric > UINT32_MAX || !isspace((unsigned char)*scan_end))
+                        continue;
+
+                name = scan_end;
+                while (isspace((unsigned char)*name))
+                        name++;
+                name_end = name + strlen(name);
+                while (name_end > name && isspace((unsigned char)name_end[-1]))
+                        *--name_end = '\0';
+
+                if (strcasecmp(name, input_str) == 0) {
+                        table_id = (int)numeric;
+                        break;
+                }
+        }
+        fclose(table_file);
+        return table_id;
+}
+
+/*
  * Try to parse input_str first as a decimal/hex integer with strtoul; if that
  * fails, resolve it by name via rtnl_route_str2proto.  Then set the routing
  * protocol on the route via rtnl_route_set_protocol.
@@ -723,8 +803,6 @@ int libnet_route_parse_table(struct rtnl_route *rt_route, char *input_str)
         char *str_end;
         int table_id;
         int err = 0;
-        static int rt_tables_loaded = 0;  /* Cache to avoid repeated file reads */
-
         /* Trim leading whitespace (tokens from strtok_r can have leading \t/\n) */
         str_start = input_str;
         while (*str_start == ' ' || *str_start == '\t' ||
@@ -754,27 +832,10 @@ int libnet_route_parse_table(struct rtnl_route *rt_route, char *input_str)
                         CNL_LOG_ERROR("Invalid table ID %s\n", str_start);
                         return EINVAL;
                 }
-                /* Not a pure number, try standard table names first */
-                table_id = rtnl_route_str2table(str_start);
+                table_id = libnet_route_table_id(str_start);
                 if (table_id < 0) {
-                        /* Load custom table names from /etc/iproute2/rt_tables using libnl
-                         * Cache the load attempt to avoid repeated disk I/O
-                         * States: 0 = not attempted, 1 = success, -1 = failed */
-                        if (rt_tables_loaded == 0) {
-                                if (rtnl_route_read_table_names("/etc/iproute2/rt_tables") >= 0) {
-                                        rt_tables_loaded = 1;
-                                } else {
-                                        rt_tables_loaded = -1;
-                                }
-                        }
-                        /* Retry lookup only if file was successfully loaded */
-                        if (rt_tables_loaded == 1) {
-                                table_id = rtnl_route_str2table(str_start);
-                        }
-                        if (table_id < 0) {
-                                CNL_LOG_ERROR("Unknown table name %s\n", str_start);
-                                return EINVAL;
-                        }
+                        CNL_LOG_ERROR("Unknown table name %s\n", str_start);
+                        return EINVAL;
                 }
         }
         else {
