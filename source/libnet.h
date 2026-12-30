@@ -21,7 +21,13 @@
 #if !defined(_LINUX_IF_H) && !defined(_NET_IF_H)
 #include <net/if.h>
 #endif
+#include <ctype.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <stdint.h>
+#include <string.h>
+#include <sys/types.h>
 #define IP_ARG_SIZE 512
 
 /*
@@ -37,6 +43,228 @@
 #define NEIGH_STATE_PERMANENT    0x80
 #define NEIGH_STATE_NONE         0x00
 #endif
+
+/*H001*/
+static inline int cnl_config_token_valid_n(const char *token, size_t limit,
+                                          int limited, int interface_field)
+{
+        const unsigned char *p = (const unsigned char *)token;
+        size_t i = 0;
+
+        if (p == NULL)
+                return 0;
+        if (limited && limit == 0)
+                return 1;
+
+        while (!limited || i < limit) {
+                unsigned char c = p[i];
+                if (c == '\0')
+                        return i != 0 &&
+                               !(interface_field &&
+                                 ((i == 1 && p[0] == '.') ||
+                                  (i == 2 && p[0] == '.' && p[1] == '.')));
+                if (interface_field) {
+                        if (isspace(c) || iscntrl(c) || c == '/')
+                                return 0;
+                } else if (!isdigit(c) && !isalpha(c) &&
+                           strchr("_.:/-+@", c) == NULL) {
+                        return 0;
+                }
+                i++;
+        }
+        return i != 0;
+}
+
+static inline int cnl_config_token_valid(const char *token)
+{
+        return cnl_config_token_valid_n(token, 0, 0, 0);
+}
+
+static inline int cnl_config_format(char *output, size_t output_size,
+                                    const char *format, ...)
+{
+        va_list args;
+        const char *p;
+        char spec[64];
+        size_t used = 0;
+        int written;
+
+        if (output == NULL || output_size == 0 || format == NULL)
+                return -1;
+
+#define CNL_FORMAT_VALUE(value) do {                                    \
+        if (width_star && precision_star)                              \
+                written = snprintf(output + used, output_size - used,  \
+                                   spec, width_value, precision_value,  \
+                                   (value));                           \
+        else if (width_star)                                           \
+                written = snprintf(output + used, output_size - used,  \
+                                   spec, width_value, (value));        \
+        else if (precision_star)                                       \
+                written = snprintf(output + used, output_size - used,  \
+                                   spec, precision_value, (value));     \
+        else                                                           \
+                written = snprintf(output + used, output_size - used,  \
+                                   spec, (value));                     \
+        if (written < 0 || (size_t)written >= output_size - used)      \
+                goto invalid;                                          \
+        used += (size_t)written;                                       \
+} while (0)
+
+        va_start(args, format);
+        for (p = format; *p != '\0'; p++) {
+                if (*p != '%') {
+                        if (used + 1 >= output_size)
+                                goto invalid;
+                        output[used++] = *p;
+                        continue;
+                }
+
+                const char *spec_start = p;
+                enum {
+                        CNL_LENGTH_DEFAULT,
+                        CNL_LENGTH_H,
+                        CNL_LENGTH_HH,
+                        CNL_LENGTH_L,
+                        CNL_LENGTH_LL,
+                        CNL_LENGTH_Z,
+                        CNL_LENGTH_J,
+                        CNL_LENGTH_T
+                } length = CNL_LENGTH_DEFAULT;
+
+                int precision = -1;
+                int width_star = 0;
+                int width_value = 0;
+                int precision_star = 0;
+                int precision_value = 0;
+                p++;
+                if (*p == '%') {
+                        if (used + 1 >= output_size)
+                                goto invalid;
+                        output[used++] = '%';
+                        continue;
+                }
+
+                while (strchr("-+ #0", *p) != NULL && *p != '\0')
+                        p++;
+                if (*p == '*') {
+                        width_star = 1;
+                        width_value = va_arg(args, int);
+                        p++;
+                }
+                while (*p >= '0' && *p <= '9')
+                        p++;
+                if (*p == '.') {
+                        p++;
+                        precision = 0;
+                        if (*p == '*') {
+                                precision_star = 1;
+                                precision_value = va_arg(args, int);
+                                precision = precision_value;
+                                p++;
+                        }
+                        while (!precision_star &&
+                               *p >= '0' && *p <= '9') {
+                                precision = precision * 10 + (*p - '0');
+                                p++;
+                        }
+                }
+
+                if (*p == 'h') {
+                        length = CNL_LENGTH_H;
+                        if (p[1] == 'h') {
+                                length = CNL_LENGTH_HH;
+                                p++;
+                        }
+                        p++;
+                } else if (*p == 'l') {
+                        length = CNL_LENGTH_L;
+                        if (p[1] == 'l') {
+                                length = CNL_LENGTH_LL;
+                                p++;
+                        }
+                        p++;
+                } else if (*p == 'z' || *p == 'j' || *p == 't') {
+                        length = *p == 'z' ? CNL_LENGTH_Z :
+                                 *p == 'j' ? CNL_LENGTH_J : CNL_LENGTH_T;
+                        p++;
+                } else if (*p == 'L') {
+                        goto invalid;
+                }
+
+                if (*p == '\0' || (size_t)(p - spec_start + 1) >= sizeof(spec))
+                        goto invalid;
+                memcpy(spec, spec_start, (size_t)(p - spec_start + 1));
+                spec[p - spec_start + 1] = '\0';
+
+                if (*p == 's') {
+                        const char *value = va_arg(args, const char *);
+                        int interface_field =
+                                (used >= 4 &&
+                                 memcmp(output + used - 4, "dev ", 4) == 0) ||
+                                (used >= 4 &&
+                                 memcmp(output + used - 4, "iif ", 4) == 0) ||
+                                (used >= 4 &&
+                                 memcmp(output + used - 4, "oif ", 4) == 0);
+                        if (length != CNL_LENGTH_DEFAULT ||
+                            !cnl_config_token_valid_n(
+                                    value,
+                                    precision >= 0 ? (size_t)precision : 0,
+                                    precision >= 0, interface_field))
+                                goto invalid;
+                        CNL_FORMAT_VALUE(value);
+                } else if (*p == 'd' || *p == 'i') {
+                        if (length == CNL_LENGTH_L)
+                                CNL_FORMAT_VALUE(va_arg(args, long));
+                        else if (length == CNL_LENGTH_LL)
+                                CNL_FORMAT_VALUE(va_arg(args, long long));
+                        else if (length == CNL_LENGTH_Z)
+                                CNL_FORMAT_VALUE(va_arg(args, ssize_t));
+                        else if (length == CNL_LENGTH_J)
+                                CNL_FORMAT_VALUE(va_arg(args, intmax_t));
+                        else if (length == CNL_LENGTH_T)
+                                CNL_FORMAT_VALUE(va_arg(args, ptrdiff_t));
+                        else
+                                CNL_FORMAT_VALUE(va_arg(args, int));
+                } else if (*p == 'u' || *p == 'o' ||
+                           *p == 'x' || *p == 'X') {
+                        if (length == CNL_LENGTH_L)
+                                CNL_FORMAT_VALUE(
+                                        va_arg(args, unsigned long));
+                        else if (length == CNL_LENGTH_LL)
+                                CNL_FORMAT_VALUE(
+                                        va_arg(args, unsigned long long));
+                        else if (length == CNL_LENGTH_Z)
+                                CNL_FORMAT_VALUE(va_arg(args, size_t));
+                        else if (length == CNL_LENGTH_J)
+                                CNL_FORMAT_VALUE(va_arg(args, uintmax_t));
+                        else if (length == CNL_LENGTH_T)
+                                goto invalid;
+                        else
+                                CNL_FORMAT_VALUE(
+                                        va_arg(args, unsigned int));
+                } else if (*p == 'c' &&
+                           length == CNL_LENGTH_DEFAULT) {
+                        int value = va_arg(args, int);
+                        char one[2] = { (char)value, '\0' };
+                        if (!cnl_config_token_valid(one))
+                                goto invalid;
+                        CNL_FORMAT_VALUE(value);
+                } else {
+                        goto invalid;
+                }
+        }
+
+        output[used] = '\0';
+        va_end(args);
+        return (int)used;
+
+invalid:
+        output[0] = '\0';
+        va_end(args);
+        return -1;
+#undef CNL_FORMAT_VALUE
+}
 
 typedef enum {
         CNL_STATUS_SUCCESS = 0,
@@ -328,10 +556,10 @@ libnet_status interface_get_stats(cnl_ifstats_mask ifstats_mask, const char* if_
 libnet_status addr_add(char *args);
 
 #define addr_add_va_arg(FMT, ...) ({                                   \
-                        int _ret;                                      \
+                        int _ret = CNL_STATUS_FAILURE;                  \
                         char _buf[IP_ARG_SIZE];                        \
-                        snprintf(_buf,sizeof(_buf),FMT, __VA_ARGS__);  \
-                        _ret = addr_add(_buf);                         \
+                        if (cnl_config_format(_buf, sizeof(_buf), FMT, __VA_ARGS__) >= 0) \
+                                _ret = addr_add(_buf);                  \
                         _ret;                                          \
                 })
 
@@ -347,10 +575,10 @@ libnet_status addr_add(char *args);
 libnet_status addr_delete(char *args);
 
 #define addr_delete_va_arg(FMT, ...) ({                                \
-                        int _ret;                                      \
+                        int _ret = CNL_STATUS_FAILURE;                  \
                         char _buf[IP_ARG_SIZE];                        \
-                        snprintf(_buf,sizeof(_buf),FMT, __VA_ARGS__);  \
-                        _ret = addr_delete(_buf);                      \
+                        if (cnl_config_format(_buf, sizeof(_buf), FMT, __VA_ARGS__) >= 0) \
+                                _ret = addr_delete(_buf);               \
                         _ret;                                          \
                 })
 
@@ -374,10 +602,10 @@ libnet_status addr_derive_broadcast(char *ip, unsigned int prefix_len, char *bca
 libnet_status route_add(char *args);
 
 #define route_add_va_arg(FMT, ...) ({                                  \
-                        int _ret;                                      \
+                        int _ret = CNL_STATUS_FAILURE;                  \
                         char _buf[IP_ARG_SIZE];                        \
-                        snprintf(_buf,sizeof(_buf),FMT, __VA_ARGS__);  \
-                        _ret = route_add(_buf);                        \
+                        if (cnl_config_format(_buf, sizeof(_buf), FMT, __VA_ARGS__) >= 0) \
+                                _ret = route_add(_buf);                 \
                         _ret;                                          \
                 })
 
@@ -390,10 +618,10 @@ libnet_status route_add(char *args);
 libnet_status route_delete(char *args);
 
 #define route_delete_va_arg(FMT, ...) ({                               \
-                        int _ret;                                      \
+                        int _ret = CNL_STATUS_FAILURE;                  \
                         char _buf[IP_ARG_SIZE];                        \
-                        snprintf(_buf,sizeof(_buf),FMT, __VA_ARGS__);  \
-                        _ret = route_delete(_buf);                     \
+                        if (cnl_config_format(_buf, sizeof(_buf), FMT, __VA_ARGS__) >= 0) \
+                                _ret = route_delete(_buf);              \
                         _ret;                                          \
                 })
 
@@ -406,10 +634,10 @@ libnet_status route_delete(char *args);
 libnet_status rule_add(char *arg);
 
 #define rule_add_va_arg(FMT, ...) ({                                   \
-                        int _ret;                                      \
+                        int _ret = CNL_STATUS_FAILURE;                  \
                         char _buf[IP_ARG_SIZE];                        \
-                        snprintf(_buf,sizeof(_buf),FMT, __VA_ARGS__);  \
-                        _ret = rule_add(_buf);                         \
+                        if (cnl_config_format(_buf, sizeof(_buf), FMT, __VA_ARGS__) >= 0) \
+                                _ret = rule_add(_buf);                  \
                         _ret;                                          \
                 })
 
@@ -422,10 +650,10 @@ libnet_status rule_add(char *arg);
 libnet_status rule_delete(char *arg);
 
 #define rule_delete_va_arg(FMT, ...) ({                                \
-                        int _ret;                                      \
+                        int _ret = CNL_STATUS_FAILURE;                  \
                         char _buf[IP_ARG_SIZE];                        \
-                        snprintf(_buf,sizeof(_buf),FMT, __VA_ARGS__);  \
-                        _ret = rule_delete(_buf);                      \
+                        if (cnl_config_format(_buf, sizeof(_buf), FMT, __VA_ARGS__) >= 0) \
+                                _ret = rule_delete(_buf);               \
                         _ret;                                          \
                 })
 
